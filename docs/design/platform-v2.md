@@ -73,7 +73,7 @@
 | 空闲退出 | 被 `studio mcp`/CLI 自动拉起时带 `--idle-timeout 30m`；手动 `serve` 默认不退出 | 不退出 |
 | TLS | 不需要 | 由反向代理终止（文档给 Caddy 示例）；daemon 只说 HTTP |
 
-Host 路由：请求 `Host` 等于 public authority → app router；等于 content authority → content router；internal render listener 上的请求一律 content router；`/healthz` 在任何已知 Host 上可用；未知 Host → `421 misdirected_request`（防 DNS rebinding）。反向代理必须保留 `Host`。
+Host 路由：请求 `Host` 等于 public authority → app router；等于 content authority → content router；internal render listener 上的请求一律 content router；`/healthz` 在任何 Host 上可用（只返回 `{ok:true}`，供容器/代理健康检查）；其余请求遇到未知 Host → `421 misdirected_request`（防 DNS rebinding）。反向代理必须保留 `Host`。
 
 ## 4. 安全模型
 
@@ -273,7 +273,7 @@ func (s *Service) EnsureMaterialized(ctx, artifactID string) (workDir string, er
 ### 7.1 认证与管理
 | 方法 路径 | 说明 |
 |---|---|
-| `GET /healthz` | 任何已知 Host，免鉴权，`{ok:true}` |
+| `GET /healthz` | 任何 Host，免鉴权，`{ok:true}` |
 | `GET /api/health` | `{ok, version, mode, publicUrl, contentUrl, schemaVersion}`（不再暴露 home 路径） |
 | `GET /api/auth/whoami` | `{tokenName, role, actor}` |
 | `POST /api/auth/login-links` | `{next?}` → `{url, expiresAt}` |
