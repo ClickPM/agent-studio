@@ -236,7 +236,9 @@ CREATE TABLE activity (
 ### 5.4 删除与 GC
 
 - `DELETE /api/artifacts/{id}` = 软删除（`deleted_at`），列表默认隐藏，`POST /api/artifacts/{id}/restore` 恢复。
-- `studio gc`（及 daemon 每 6 小时一次）：硬删除软删除超过 `--purge-after`（默认 30 天）的产物（含版本、工作树）；删除未被任何 `version_files` 引用且创建超过 24 小时的 blob。
+- `studio gc [--purge-after 30d] [--blob-grace 24h] --json`（及 daemon 每 6 小时一次，用默认值）：CLI 经 `POST /api/admin/gc {purgeAfter, blobGrace}`（仅 admin）由 daemon 执行；硬删除软删除超过 `purgeAfter` 的产物（含版本、评论、工作树）；删除未被任何 `version_files` 引用且创建超过 `blobGrace` 的 blob（文件与行）。返回 `{purgedArtifacts, deletedBlobs, freedBytes}`。
+- `studio stop [--json]`：读 `<home>/daemon.json`，以 `<home>/token` 调 `POST /api/admin/shutdown`（仅 admin），等待进程退出；未运行时返回 `{running:false}` 且退出码 0。
+- 空闲退出：`--idle-timeout` 计时以"最后一次 HTTP 请求或 WS 消息"为准，且存在已连接的工作台 WS 时不退出。
 
 ## 6. 写入路径（`internal/versioning`）
 
@@ -357,7 +359,7 @@ presenter 规则（触发：agent 的 create / publish / edit / rollback / data 
 ### 9.1 传输
 
 - **Streamable HTTP**：daemon 挂 `/mcp`（mcp-go `server.NewStreamableHTTPServer`），Bearer 必填，Origin 规则同 4.3；`WithHTTPContextFunc` 把 principal 放进 ctx；`AddAfterInitialize` 钩子把 `clientInfo` 记到会话。远程 agent 直接连，文件内容内联在工具参数里。
-- **stdio 薄客户端** `studio mcp [--server URL] [--token-file F] [--agent NAME] [--prefer-embedded]`：用 mcp-go client 连 `{server}/mcp`，工具列表与 schema 完全取自服务端；本地拦截三件事：`files[].local_path` / `studio_upload.local_path` → 流式 `POST /api/blobs` 后替换成 `blob`；`save_to` → 下载 `downloadUrl` 写本地；`presented.mode == none` → 本机打开 `loginUrl`。不带 `--server` 时连本地 daemon（读 `daemon.json`，未运行则以 `--idle-timeout 30m` 拉起）。该包禁止依赖 `internal/store`（测试强制）。
+- **stdio 薄客户端** `studio mcp [--server URL] [--token-file F] [--agent NAME] [--prefer-embedded]`：用 mcp-go client 连 `{server}/mcp`，工具列表与 schema 完全取自服务端；本地拦截三件事：`files[].local_path` / `studio_upload.local_path` → 流式 `POST /api/blobs` 后替换成 `blob`；`save_to` → 下载 `downloadUrl` 写本地；`presented.mode == none` → 本机打开 `loginUrl`。署名：无 `--agent` 时把宿主 `initialize.clientInfo`（`name/version`）作为上游署名（通过上游 clientInfo 或 `X-Studio-Agent`）。不带 `--server` 时连本地 daemon（读 `daemon.json`，未运行则以 `--idle-timeout 30m` 拉起）。该包禁止依赖 `internal/store`（测试强制）。
 - 删除：MCP 直开 `studio.db`、daemon 不可达时的本地兜底创建、`/api/artifacts/{id}/notify` 内部端点、返回 `rootDir`。
 
 ### 9.2 工具命名（已定：改名为 `studio_*`）
@@ -450,6 +452,8 @@ Binary or large files: studio_upload then reference {path, blob}.
 | `diff-file` | 抽屉 | 当前变更列表（选中版本相对 N-1，或 from/to 对比，同一时刻只渲染一份）；`data-path`、`data-status="added|modified|deleted"`；点击显示 `diff-view` |
 | `diff-view` | 抽屉 | 所选文本文件的行级 diff（含旧行与新行文本） |
 | `version-restore`、`confirm-restore` | 抽屉选中版本详情（不在 `version-item` 内） | 页面内确认框（不得用 `window.confirm`），确认后调 rollback 并带 `baseVersion` |
+| `ds-status` | 画布顶栏（产物装有 DS 时） | `data-outdated="true|false"`，文本含已装/最新 DS 版本 |
+| `ds-sync` | `ds-status` 内，仅 outdated 时 | 调 `design-system/install`（缺省项目默认 DS 最新版本，带 `baseVersion`），完成后徽标与 `ds-status` 实时更新 |
 
 ## 12. Design System 与校验
 
@@ -457,7 +461,11 @@ Binary or large files: studio_upload then reference {path, blob}.
 - 安装记录 `design_system_id + design_system_version`；DS 出新版本后，依赖产物 `DSStatus.outdated=true`，工作台提示"同步"，调用 install 生成新版本。
 - `check` 覆盖面扩展（修复 G7）：DS 已安装时，原始色值、对比度、缺失资源检查扩展到所有 HTML 类入口（page 的 `*.html`、data 的 `project/*.html`、motion 的 `project/scenes/*.html`），并保留 design/slides 现有检查；page 声明 `local-storage` 能力给 warning（见 4.4）。
 - publish / edit / create 默认在新 HEAD 上运行 check，诊断随结果返回，不阻止提交。
-- quickstart 按类型返回写作规范（`internal/guides/<type>.md`，go:embed），每个指南必须包含：入口文件、目录结构、DS 用法、check 规则、最小示例；`starterFiles` 必须能通过 check（测试强制）。
+- quickstart 按类型返回写作规范（`internal/guides/<type>.md`，go:embed），每个指南必须包含以下 5 个二级标题（整行精确匹配）：`## Entry`、`## Layout`、`## Design system`、`## Checks`、`## Example`；`starterFiles` 必须能通过 check（测试强制），在装有 DS 的项目里同样通过。
+- 只给 `intent` 时按关键词推荐类型，至少满足：`investor slide deck`→`slides`、`quarterly budget spreadsheet`→`sheets`、`brand color tokens design system`→`design-system`、`animated product intro video`→`motion`。
+- 支持 DS 的类型：design、slides、page、data、motion（page 的 `supportsDesignSystem` 改为 true）。DS 产物尚未 generate（无 `project/tokens.css`）时，创建照常成功但不安装，诊断给 warning `ds.not_generated`。
+- 新诊断码：`page.local_storage`（warning，page 声明 `local-storage` 能力）；raw color 仍为 `ds.raw_color`，缺失资源仍为 `design.missing_asset`（所有 HTML 入口通用）。
+- `DSStatus.latestVersion` = DS 产物当前版本号；`outdated = installedVersion < latestVersion`。
 
 ## 13. 迁移（v1 → v2）
 

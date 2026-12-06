@@ -98,7 +98,7 @@ acc_start_daemon() {
   TOKEN=""
   if [ -s "$home/token" ]; then TOKEN=$(tr -d '\r\n' <"$home/token"); fi
   for ((attempt = 0; attempt < 100; attempt++)); do
-    if curl -fsS "$DAEMON_URL/healthz" >/dev/null 2>&1 || curl -fsS "$DAEMON_URL/api/health" >/dev/null 2>&1; then
+    if curl -fsS "http://$DAEMON_ADDR/healthz" >/dev/null 2>&1 || curl -fsS "$DAEMON_URL/api/health" >/dev/null 2>&1; then
       return 0
     fi
     if [ -n "$TOKEN" ] && curl -fsS -H "Authorization: Bearer $TOKEN" "$DAEMON_URL/api/health" >/dev/null 2>&1; then
