@@ -97,12 +97,14 @@ acc_pass "publish requires baseVersion, detects conflicts and no-ops, handles ba
 
 # --- 10 racing publishers on the same base: exactly one wins ---
 HEADV=$(current_version "$ID")
+RACE_PIDS=()
 for i in $(seq 1 10); do
   curl -sS -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $AGENT" -H 'Content-Type: application/json' \
     --data-binary "{\"baseVersion\":$HEADV,\"files\":[{\"path\":\"race.txt\",\"content\":\"racer $i\"}]}" \
     "$DAEMON_URL/api/artifacts/$ID/versions" >"$ACC_TMP/race-$i" &
+  RACE_PIDS+=($!)
 done
-wait
+wait "${RACE_PIDS[@]}"
 assert_eq "$(cat "$ACC_TMP"/race-* | grep -c '^201$')" "1" "exactly one racing publish wins"
 assert_eq "$(cat "$ACC_TMP"/race-* | grep -c '^409$')" "9" "the other racers get 409"
 assert_eq "$(current_version "$ID")" "$((HEADV + 1))" "one new version from the race"

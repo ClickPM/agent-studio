@@ -122,11 +122,13 @@ acc_pass "unsafe paths and case-folding collisions are rejected without writes"
 
 # --- concurrency: 20 parallel writers, no lost updates ---
 V=$(version_count "$DESIGN")
+PAR_PIDS=()
 for i in $(seq 1 20); do
   curl -sS -o /dev/null -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' \
     --data-binary "{\"content\":\"parallel $i\"}" "$DAEMON_URL/api/artifacts/$DESIGN/file?path=project/par/$i.txt" >"$ACC_TMP/par-$i.status" &
+  PAR_PIDS+=($!)
 done
-wait
+wait "${PAR_PIDS[@]}"
 for i in $(seq 1 20); do assert_eq "$(cat "$ACC_TMP/par-$i.status")" "200" "parallel write $i"; done
 assert_eq "$(version_count "$DESIGN")" "$((V + 20))" "20 parallel writes produce 20 versions"
 assert_eq "$(db "SELECT count(*) FROM version_files vf JOIN versions v ON v.id=vf.version_id WHERE v.artifact_id='$DESIGN' AND v.number=$((V + 20)) AND vf.path LIKE 'project/par/%';")" "20" "HEAD keeps all 20 parallel files"
