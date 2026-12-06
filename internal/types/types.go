@@ -127,11 +127,19 @@ type CommentAnchor struct {
 	CellRef  string  `json:"cellRef,omitempty"`
 }
 
+// EventActor identifies who triggered a WebSocket event (§8).
+type EventActor struct {
+	Actor      string `json:"actor"`
+	TokenName  string `json:"tokenName"`
+	AgentLabel string `json:"agentLabel"`
+}
+
 // Event is broadcast over WebSocket to all connected workbench clients.
 type Event struct {
-	Type       string `json:"type"`
-	ProjectID  string `json:"projectId,omitempty"`
-	ArtifactID string `json:"artifactId,omitempty"`
-	Payload    any    `json:"payload,omitempty"`
-	Timestamp  int64  `json:"timestamp"`
+	Type       string      `json:"type"`
+	ProjectID  string      `json:"projectId,omitempty"`
+	ArtifactID string      `json:"artifactId,omitempty"`
+	Actor      *EventActor `json:"actor,omitempty"`
+	Payload    any         `json:"payload,omitempty"`
+	Timestamp  int64       `json:"timestamp"`
 }

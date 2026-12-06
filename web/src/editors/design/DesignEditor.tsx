@@ -571,6 +571,7 @@ export function DesignEditor(props: EditorProps) {
           <div className="prototype-stage">
             {api.fileUrl(prototypeArtboard.file, { bridge: true }) ? (
               <iframe
+                data-testid="canvas-frame"
                 ref={prototypeFrameRef}
                 title={`${prototypeArtboard.title} prototype`}
                 src={api.fileUrl(prototypeArtboard.file, { bridge: true })}

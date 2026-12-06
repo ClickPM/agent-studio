@@ -335,6 +335,7 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
           <div ref={viewportRef} className={`relative min-h-0 flex-1 overflow-hidden bg-[var(--studio-bg)] ${commentMode ? 'cursor-crosshair' : ''}`} onClick={handleStageClick} aria-label="Motion stage">
             {activeScene && api.fileUrl(projectScenePath(activeScene.file), { bridge: true }) ? (
               <iframe
+                data-testid="canvas-frame"
                 key={`${activeScene.id}-${sceneVersion}`}
                 ref={iframeRef}
                 title={`Scene ${activeScene.id}`}

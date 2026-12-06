@@ -655,15 +655,22 @@ func (s *Server) appRoutes() chi.Router {
 	r.HandleFunc("/__studio", notFoundHandler)
 	r.HandleFunc("/__studio/*", notFoundHandler)
 
-	r.Get("/*", s.serveUI)
-	r.Head("/*", s.serveUI)
-	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+	// Unauthenticated SPA shell routes and static assets (§11).
+	for _, spaRoute := range []string{"/", "/login", "/login/", "/p/*", "/a/*"} {
+		r.Get(spaRoute, s.serveSPAShell)
+		r.Head(spaRoute, s.serveSPAShell)
+	}
+	r.Get("/assets/*", s.serveUIAsset)
+	r.Head("/assets/*", s.serveUIAsset)
+
+	// Any other route requires S2 authentication before returning 404.
+	r.NotFound(s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
 			writeError(w, http.StatusNotFound, "not_found", "API route not found")
 			return
 		}
-		http.NotFound(w, r)
-	})
+		writeError(w, http.StatusNotFound, "not_found", "route not found")
+	})).ServeHTTP)
 	return r
 }
 

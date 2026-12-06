@@ -657,6 +657,15 @@ func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		ArtifactID: restored.ID,
 		Action:     "artifact.restore",
 	})
+	s.emitAgentActivity(agentActivityEvent{
+		Actor:         principal.Actor,
+		TokenName:     principal.TokenName,
+		AgentLabel:    principal.AgentLabel,
+		ProjectID:     restored.ProjectID,
+		ArtifactID:    restored.ID,
+		ArtifactTitle: restored.Title,
+		Action:        "artifact.restore",
+	})
 	s.hub.Broadcast(types.Event{
 		Type:       "artifact.restored",
 		ProjectID:  restored.ProjectID,

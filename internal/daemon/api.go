@@ -459,6 +459,15 @@ func (s *Server) updateArtifact(w http.ResponseWriter, r *http.Request) {
 		ArtifactID: updated.ID,
 		Action:     "artifact.update",
 	})
+	s.emitAgentActivity(agentActivityEvent{
+		Actor:         principal.Actor,
+		TokenName:     principal.TokenName,
+		AgentLabel:    principal.AgentLabel,
+		ProjectID:     updated.ProjectID,
+		ArtifactID:    updated.ID,
+		ArtifactTitle: updated.Title,
+		Action:        "artifact.update",
+	})
 	s.emit("artifact.updated", updated.ID, updated)
 	writeJSON(w, http.StatusOK, map[string]any{"artifact": updated})
 }
@@ -482,6 +491,15 @@ func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
 		ProjectID:  deletedArt.ProjectID,
 		ArtifactID: id,
 		Action:     "artifact.delete",
+	})
+	s.emitAgentActivity(agentActivityEvent{
+		Actor:         principal.Actor,
+		TokenName:     principal.TokenName,
+		AgentLabel:    principal.AgentLabel,
+		ProjectID:     deletedArt.ProjectID,
+		ArtifactID:    id,
+		ArtifactTitle: deletedArt.Title,
+		Action:        "artifact.delete",
 	})
 	s.emit("artifact.deleted", id, map[string]any{"id": id})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})

@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { createEditorAPI, setUnauthorizedHandler } from './api/client';
-import { useStudioStore } from './store/studioStore';
-import type { EditorProps } from './editors/types';
+import {
+  buildContentFileUrl,
+  createEditorAPI,
+  setUnauthorizedHandler,
+  studioClient,
+} from './api/client';
+import {
+  setSocketNavigateHandler,
+  useStudioStore,
+} from './store/studioStore';
+import {
+  ARTIFACT_IFRAME_SANDBOX,
+  type EditorProps,
+  type VersionMetaRecord,
+} from './editors/types';
 import { DesignEditor } from './editors/design/DesignEditor';
 import { DesignSystemEditor } from './editors/design-system/DesignSystemEditor';
 import { WhiteboardEditor } from './editors/whiteboard/WhiteboardEditor';
@@ -11,72 +23,98 @@ import { DocsEditor } from './editors/docs/DocsEditor';
 import { SheetsEditor } from './editors/sheets/SheetsEditor';
 import { DataEditor } from './editors/data/DataEditor';
 import { MotionEditor } from './editors/motion/MotionEditor';
-import { LibraryView } from './shell/LibraryView';
+import { HomeView } from './shell/HomeView';
+import { ProjectView } from './shell/ProjectView';
 import { LoginView } from './shell/LoginView';
 import { WorkspaceTopBar } from './shell/WorkspaceTopBar';
+import { HistoryDrawer } from './shell/HistoryDrawer';
 import { CommentsDrawer } from './shell/CommentsDrawer';
 import { ConformanceDrawer } from './shell/ConformanceDrawer';
 import { ExportModal } from './shell/ExportModal';
 import { Button, Spinner } from './shell/ui';
+import {
+  buildArtifactUrl,
+  buildLoginUrl,
+  buildProjectUrl,
+  defaultArtifactViewPath,
+  parseRoute,
+  sanitizeNextPath,
+  type AppRoute,
+} from './router';
 
-type AppRoute =
-  | { kind: 'login'; next: string }
-  | { kind: 'artifact'; id: string }
-  | { kind: 'library' };
-
-function sanitizeNextPath(raw: string | null): string {
-  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) return '/';
-  if (raw === '/login' || raw.startsWith('/login?')) return '/';
-  return raw;
-}
-
-function readRoute(): AppRoute {
-  const pathname = window.location.pathname;
-  if (pathname === '/login' || pathname === '/login/') {
-    const params = new URLSearchParams(window.location.search);
-    return { kind: 'login', next: sanitizeNextPath(params.get('next')) };
-  }
-  const match = pathname.match(/^\/a\/([^/]+)\/?$/);
-  if (match) {
-    try {
-      return { kind: 'artifact', id: decodeURIComponent(match[1]) };
-    } catch {
-      return { kind: 'library' };
-    }
-  }
-  return { kind: 'library' };
+function readCurrentRoute(): AppRoute {
+  return parseRoute(window.location.pathname, window.location.search);
 }
 
 export default function App() {
   const store = useStudioStore();
-  const [route, setRoute] = useState<AppRoute>(readRoute);
+  const [route, setRoute] = useState<AppRoute>(readCurrentRoute);
   const [exportFormat, setExportFormat] = useState<string | undefined>();
   const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
 
+  // Read-only canvas preview (?v=N without ?panel=history)
+  const [readonlyContentUrl, setReadonlyContentUrl] = useState<string>('');
+  const [readonlyVersionMeta, setReadonlyVersionMeta] = useState<VersionMetaRecord | null>(null);
+  const [readonlyLoading, setReadonlyLoading] = useState(false);
+
   const navigate = useCallback((path: string, replace = false) => {
-    if (replace) {
-      window.history.replaceState({}, '', path);
-    } else {
-      window.history.pushState({}, '', path);
+    const current = window.location.pathname + window.location.search;
+    if (current !== path) {
+      if (replace) {
+        window.history.replaceState({}, '', path);
+      } else {
+        window.history.pushState({}, '', path);
+      }
     }
-    setRoute(readRoute());
+    setRoute(readCurrentRoute());
+    useStudioStore.getState().setCurrentPath(path);
   }, []);
 
   const redirectToLogin = useCallback(() => {
     const current = window.location.pathname + window.location.search;
     if (window.location.pathname === '/login' || window.location.pathname === '/login/') {
-      setRoute(readRoute());
+      setRoute(readCurrentRoute());
       return;
     }
-    const next = sanitizeNextPath(current);
-    const target = next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`;
-    navigate(target, true);
+    navigate(buildLoginUrl(current), true);
   }, [navigate]);
 
   useEffect(() => {
-    const onPopState = () => setRoute(readRoute());
+    const onPopState = () => {
+      setRoute(readCurrentRoute());
+      useStudioStore.getState().setCurrentPath(window.location.pathname + window.location.search);
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    setSocketNavigateHandler((path) => {
+      navigate(path, false);
+    });
+    return () => setSocketNavigateHandler(null);
+  }, [navigate]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      useStudioStore.getState().sendClientState({
+        visible: document.visibilityState !== 'hidden',
+      });
+    };
+    const onFocus = () => {
+      useStudioStore.getState().sendClientState({ focused: true, visible: true });
+    };
+    const onBlur = () => {
+      useStudioStore.getState().sendClientState({ focused: false });
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+    };
   }, []);
 
   useEffect(() => {
@@ -89,6 +127,7 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
+    useStudioStore.getState().setCurrentPath(window.location.pathname + window.location.search);
     void (async () => {
       const authed = await store.checkAuth();
       if (cancelled) return;
@@ -123,6 +162,7 @@ export default function App() {
   }, [store.theme]);
 
   const routeId = route.kind === 'artifact' ? route.id : null;
+  const canvasVersion = route.kind === 'artifact' ? route.canvasVersion : null;
 
   useEffect(() => {
     if (store.authState !== 'authenticated' || !store.ready) return;
@@ -136,10 +176,44 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeId, store.ready, store.authState]);
 
+  // Load read-only version preview URL and metadata when /a/{id}?v=N is open.
+  useEffect(() => {
+    if (store.authState !== 'authenticated' || !routeId || canvasVersion === null) {
+      setReadonlyContentUrl('');
+      setReadonlyVersionMeta(null);
+      setReadonlyLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setReadonlyLoading(true);
+    setReadonlyContentUrl('');
+    setReadonlyVersionMeta(null);
+    void Promise.all([
+      studioClient.getContentUrl(routeId, canvasVersion),
+      studioClient.getVersion(routeId, canvasVersion),
+    ])
+      .then(([contentRes, verRes]) => {
+        if (cancelled) return;
+        setReadonlyContentUrl(contentRes.baseUrl);
+        setReadonlyVersionMeta(verRes.version);
+      })
+      .catch((cause) => {
+        if (!cancelled) store.setError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        if (!cancelled) setReadonlyLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.authState, routeId, canvasVersion]);
+
   const handleLoginSuccess = useCallback(() => {
     const target = route.kind === 'login' ? route.next : '/';
     navigate(target, true);
-    void store.initialize()
+    void store
+      .initialize()
       .then(() => {
         if (useStudioStore.getState().authState === 'authenticated') {
           store.connectWS();
@@ -153,21 +227,36 @@ export default function App() {
     navigate('/login', true);
   }, [navigate, store]);
 
+  const isReadOnlyCanvas = canvasVersion !== null;
+  const effectiveContentBaseUrl = isReadOnlyCanvas ? readonlyContentUrl : store.contentBaseUrl;
+  const displayedVersionNumber = isReadOnlyCanvas
+    ? canvasVersion
+    : (store.activeVersion?.number ?? store.activeArtifact?.currentVersion ?? 1);
+  const displayedVersionMeta = isReadOnlyCanvas ? readonlyVersionMeta : store.activeVersion;
+
   const api = useMemo(
     () =>
       store.activeArtifact
-        ? createEditorAPI(store.activeArtifact.id, store.contentBaseUrl, (version) => {
-            store.advanceContentVersion(store.activeArtifact!.id, version);
-          })
+        ? createEditorAPI(
+            store.activeArtifact.id,
+            effectiveContentBaseUrl,
+            (version) => {
+              store.advanceContentVersion(store.activeArtifact!.id, version);
+            },
+            canvasVersion,
+          )
         : null,
-    [store.activeArtifact?.id, store.contentBaseUrl, store.advanceContentVersion],
+    [store.activeArtifact?.id, effectiveContentBaseUrl, store.advanceContentVersion, canvasVersion],
   );
   const activeType = store.types.find((type) => type.id === store.activeArtifact?.type);
 
-  const openExport = useCallback((defaultFormat?: string) => {
-    setExportFormat(defaultFormat);
-    store.setDrawer('export', true);
-  }, [store]);
+  const openExport = useCallback(
+    (defaultFormat?: string) => {
+      setExportFormat(defaultFormat);
+      store.setDrawer('export', true);
+    },
+    [store],
+  );
 
   const editorProps: EditorProps | null = useMemo(() => {
     if (!store.activeArtifact || !api) return null;
@@ -175,9 +264,10 @@ export default function App() {
       artifact: store.activeArtifact,
       comments: store.comments,
       diagnostics: store.diagnostics,
-      revision: store.revision,
+      revision: isReadOnlyCanvas ? 0 : store.revision,
       theme: store.theme,
       api,
+      readOnly: isReadOnlyCanvas,
       onOpenExport: openExport,
       onRunCheck: store.runCheck,
       onSelectComment: (commentId) => {
@@ -185,10 +275,44 @@ export default function App() {
         store.setDrawer('comments', true);
       },
     };
-  }, [store.activeArtifact, store.comments, store.diagnostics, store.revision, store.theme, api, openExport, store.runCheck]);
+  }, [
+    store.activeArtifact,
+    store.comments,
+    store.diagnostics,
+    store.revision,
+    store.theme,
+    api,
+    isReadOnlyCanvas,
+    openExport,
+    store.runCheck,
+  ]);
 
   const renderEditor = () => {
     if (!editorProps) return null;
+    if (isReadOnlyCanvas && readonlyLoading) {
+      return (
+        <main className="workspace-loading">
+          <Spinner label="Loading version preview" />
+          <span>Loading version v{canvasVersion}…</span>
+        </main>
+      );
+    }
+    if (isReadOnlyCanvas && editorProps.artifact.type === 'design' && effectiveContentBaseUrl) {
+      const viewUrl = buildContentFileUrl(
+        effectiveContentBaseUrl,
+        defaultArtifactViewPath(editorProps.artifact.type),
+      );
+      return (
+        <div className="readonly-preview-stage">
+          <iframe
+            data-testid="canvas-frame"
+            title={`Version ${canvasVersion} preview`}
+            src={viewUrl}
+            sandbox={ARTIFACT_IFRAME_SANDBOX}
+          />
+        </div>
+      );
+    }
     switch (editorProps.artifact.type) {
       case 'design': return <DesignEditor {...editorProps} />;
       case 'design-system': return <DesignSystemEditor {...editorProps} />;
@@ -214,37 +338,130 @@ export default function App() {
   if (store.authState === 'unknown') {
     return (
       <div className="app-shell">
-        <main className="workspace-loading"><Spinner label="Checking session" /><span>Checking session…</span></main>
+        <main className="workspace-loading">
+          <Spinner label="Checking session" />
+          <span>Checking session…</span>
+        </main>
       </div>
     );
   }
 
-  if (!routeId) {
+  if (route.kind === 'home') {
     return (
       <div className="app-shell">
-        <LibraryView onOpen={(id) => navigate(`/a/${encodeURIComponent(id)}`)} onLogout={() => void handleLogout()} />
+        <HomeView
+          onOpenProject={(slug) => navigate(buildProjectUrl(slug))}
+          onOpenArtifact={(id) => navigate(buildArtifactUrl(id))}
+          onLogout={() => void handleLogout()}
+        />
       </div>
     );
   }
+
+  if (route.kind === 'project') {
+    return (
+      <div className="app-shell">
+        <ProjectView
+          slug={route.slug}
+          onBack={() => navigate('/')}
+          onOpenArtifact={(id) => navigate(buildArtifactUrl(id))}
+          onLogout={() => void handleLogout()}
+        />
+      </div>
+    );
+  }
+
+  const historyOpen = route.panel === 'history';
 
   return (
     <div className="app-shell workspace-shell">
-      <WorkspaceTopBar onBack={() => navigate('/')} onLogout={() => void handleLogout()} />
-      {store.loading ? (
-        <main className="workspace-loading"><Spinner label="Opening artifact" /><span>Opening artifact…</span></main>
-      ) : store.error && !store.activeArtifact ? (
-        <main className="workspace-error">
-          <h1>Couldn’t open this artifact</h1>
-          <p>{store.error}</p>
-          <Button variant="primary" onClick={() => navigate('/')}>Back to Library</Button>
-        </main>
-      ) : editorProps ? (
-        <div className="workspace-editor">{renderEditor()}</div>
+      <WorkspaceTopBar
+        onOpenProject={(slug) => navigate(buildProjectUrl(slug))}
+        onToggleHistory={() =>
+          navigate(
+            historyOpen
+              ? buildArtifactUrl(route.id)
+              : buildArtifactUrl(route.id, { panel: 'history' }),
+          )
+        }
+        historyOpen={historyOpen}
+        displayedVersionNumber={displayedVersionNumber}
+        displayedVersionMeta={displayedVersionMeta}
+        readOnly={isReadOnlyCanvas}
+        onLogout={() => void handleLogout()}
+      />
+      {isReadOnlyCanvas ? (
+        <div data-testid="readonly-banner" className="readonly-banner" role="status">
+          <span>
+            Viewing version <strong>v{canvasVersion}</strong> in read-only mode.
+          </span>
+          <div className="readonly-banner-actions">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate(buildArtifactUrl(route.id, { panel: 'history', v: canvasVersion }))}
+            >
+              Inspect in History
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => navigate(buildArtifactUrl(route.id))}>
+              Return to latest (v{store.activeArtifact?.currentVersion ?? displayedVersionNumber})
+            </Button>
+          </div>
+        </div>
       ) : null}
-      {store.commentsOpen ? <CommentsDrawer selectedCommentId={selectedCommentId} onClose={() => store.setDrawer('comments', false)} /> : null}
-      {store.checkOpen ? <ConformanceDrawer onClose={() => store.setDrawer('check', false)} /> : null}
+      <div className="workspace-body">
+        {store.loading ? (
+          <main className="workspace-loading">
+            <Spinner label="Opening artifact" />
+            <span>Opening artifact…</span>
+          </main>
+        ) : store.error && !store.activeArtifact ? (
+          <main className="workspace-error">
+            <h1>Couldn’t open this artifact</h1>
+            <p>{store.error}</p>
+            <Button variant="primary" onClick={() => navigate('/')}>
+              Back to Projects
+            </Button>
+          </main>
+        ) : editorProps ? (
+          <div className="workspace-editor">{renderEditor()}</div>
+        ) : null}
+
+        {historyOpen && store.activeArtifact ? (
+          <HistoryDrawer
+            artifact={store.activeArtifact}
+            selectedVersion={route.historyVersion}
+            compareFrom={route.compareFrom}
+            compareTo={route.compareTo}
+            onSelectVersion={(version) =>
+              navigate(buildArtifactUrl(route.id, { panel: 'history', v: version }))
+            }
+            onCompareVersions={(from, to) =>
+              navigate(buildArtifactUrl(route.id, { panel: 'history', from, to }))
+            }
+            onClearSelection={() =>
+              navigate(buildArtifactUrl(route.id, { panel: 'history' }))
+            }
+            onClose={() => navigate(buildArtifactUrl(route.id))}
+          />
+        ) : null}
+      </div>
+      {store.commentsOpen ? (
+        <CommentsDrawer
+          selectedCommentId={selectedCommentId}
+          onClose={() => store.setDrawer('comments', false)}
+        />
+      ) : null}
+      {store.checkOpen ? (
+        <ConformanceDrawer onClose={() => store.setDrawer('check', false)} />
+      ) : null}
       {store.exportOpen && store.activeArtifact ? (
-        <ExportModal artifact={store.activeArtifact} typeSpec={activeType} defaultFormat={exportFormat} onClose={() => store.setDrawer('export', false)} />
+        <ExportModal
+          artifact={store.activeArtifact}
+          typeSpec={activeType}
+          defaultFormat={exportFormat}
+          onClose={() => store.setDrawer('export', false)}
+        />
       ) : null}
     </div>
   );

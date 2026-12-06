@@ -340,7 +340,7 @@ export function SlidesEditor({ artifact, revision, api, onOpenExport }: EditorPr
               </div>
               <div className="slide-stage" style={{ aspectRatio: `${deck.width ?? 1280} / ${deck.height ?? 720}` }}>
                 {api.fileUrl(slidePath(activeSlide.file)) ? (
-                  <iframe title={activeSlide.title ?? 'Active slide'} src={api.fileUrl(slidePath(activeSlide.file))} sandbox={ARTIFACT_IFRAME_SANDBOX} />
+                  <iframe data-testid="canvas-frame" title={activeSlide.title ?? 'Active slide'} src={api.fileUrl(slidePath(activeSlide.file))} sandbox={ARTIFACT_IFRAME_SANDBOX} />
                 ) : null}
               </div>
               <section className="speaker-notes">

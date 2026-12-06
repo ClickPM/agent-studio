@@ -284,7 +284,7 @@ export function DataEditor({ artifact, revision, theme, api, onOpenExport, onRun
       ) : workspaceTab === 'dashboard' ? (
         <div className="min-h-0 flex-1 bg-[var(--studio-surface-2)] p-3">
           {api.fileUrl('project/dashboard.html') ? (
-            <iframe title="Dashboard preview" src={api.fileUrl('project/dashboard.html')} sandbox={ARTIFACT_IFRAME_SANDBOX} className="h-full w-full rounded-lg border border-[var(--studio-border)] bg-white" />
+            <iframe data-testid="canvas-frame" title="Dashboard preview" src={api.fileUrl('project/dashboard.html')} sandbox={ARTIFACT_IFRAME_SANDBOX} className="h-full w-full rounded-lg border border-[var(--studio-border)] bg-white" />
           ) : null}
         </div>
       ) : (

@@ -180,6 +180,7 @@ export interface EditorProps {
   revision: number;
   theme: 'dark' | 'light';
   api: EditorAPI;
+  readOnly?: boolean;
   onOpenExport: (defaultFormat?: string) => void;
   onRunCheck: () => Promise<void>;
   onSelectComment?: (commentId: string) => void;

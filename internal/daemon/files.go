@@ -194,7 +194,7 @@ func isReservedAppPath(p string) bool {
 	return false
 }
 
-func (s *Server) serveUI(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveSPAShell(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -205,21 +205,7 @@ func (s *Server) serveUI(w http.ResponseWriter, r *http.Request) {
 	}
 	dist, err := webui.DistFS()
 	if err == nil {
-		if index, readErr := fs.ReadFile(dist, "index.html"); readErr == nil && !bytes.Equal(bytes.TrimSpace(index), []byte("")) {
-			name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-			if name == "" || name == "." {
-				name = "index.html"
-			}
-			if name != "index.html" {
-				if info, statErr := fs.Stat(dist, name); statErr == nil && !info.IsDir() {
-					data, readErr := fs.ReadFile(dist, name)
-					if readErr == nil {
-						w.Header().Set("Cache-Control", "no-cache")
-						http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
-						return
-					}
-				}
-			}
+		if index, readErr := fs.ReadFile(dist, "index.html"); readErr == nil && len(bytes.TrimSpace(index)) > 0 {
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			if r.Method != http.MethodHead {
@@ -234,6 +220,36 @@ func (s *Server) serveUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Studio</title></head><body><main><h1>Agent Studio</h1><p>The daemon is running. The web workbench has not been built into this binary.</p><p>Use <code>studio serve --open</code> or run <code>./scripts/verify.sh</code> to embed the production UI.</p></main></body></html>`))
+}
+
+func (s *Server) serveUIAsset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	cleaned := path.Clean(r.URL.Path)
+	if !strings.HasPrefix(cleaned, "/assets/") {
+		writeError(w, http.StatusNotFound, "not_found", "asset not found")
+		return
+	}
+	name := strings.TrimPrefix(cleaned, "/")
+	dist, err := webui.DistFS()
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "asset not found")
+		return
+	}
+	info, statErr := fs.Stat(dist, name)
+	if statErr != nil || info.IsDir() {
+		writeError(w, http.StatusNotFound, "not_found", "asset not found")
+		return
+	}
+	data, readErr := fs.ReadFile(dist, name)
+	if readErr != nil {
+		writeError(w, http.StatusNotFound, "not_found", "asset not found")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 }
 
 // fallbackSupportJS is byte-for-byte the runtime emitted by registry.Scaffold.

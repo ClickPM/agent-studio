@@ -219,6 +219,7 @@ ACCEPTANCE_SCRIPTS=(
   s1-versioning.sh
   s2-auth-isolation.sh
   s3-publish-api.sh
+  s5-workbench.sh
 )
 for script in "${ACCEPTANCE_SCRIPTS[@]}"; do
   echo "--> scripts/acceptance/$script"

@@ -1,7 +1,10 @@
 package daemon
 
 import (
+	"encoding/json"
+	"log"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -10,9 +13,26 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const (
+	maxWSClientIDLen = 128
+	maxWSPathLen     = 2048
+)
+
+// WSClientState tracks per-connection workbench presence reported by hello and
+// state client messages (§8).
+type WSClientState struct {
+	ClientID      string    `json:"clientId"`
+	Follow        bool      `json:"follow"`
+	Path          string    `json:"path"`
+	Visible       bool      `json:"visible"`
+	Focused       bool      `json:"focused"`
+	LastFocusedAt time.Time `json:"lastFocusedAt"`
+}
+
 type eventHub struct {
 	mu      sync.RWMutex
-	clients map[*eventClient]struct{}
+	clients map[*eventClient]*WSClientState
+	now     func() time.Time
 	closed  bool
 }
 
@@ -22,7 +42,12 @@ type eventClient struct {
 	mu   sync.Mutex
 }
 
-func newEventHub() *eventHub { return &eventHub{clients: make(map[*eventClient]struct{})} }
+func newEventHub() *eventHub {
+	return &eventHub{
+		clients: make(map[*eventClient]*WSClientState),
+		now:     time.Now,
+	}
+}
 
 func (h *eventHub) Add(client *eventClient) bool {
 	h.mu.Lock()
@@ -30,7 +55,7 @@ func (h *eventHub) Add(client *eventClient) bool {
 	if h.closed {
 		return false
 	}
-	h.clients[client] = struct{}{}
+	h.clients[client] = &WSClientState{}
 	return true
 }
 
@@ -43,10 +68,163 @@ func (h *eventHub) Remove(client *eventClient) {
 	h.mu.Unlock()
 }
 
+// ClientCount reports the number of connected WebSocket clients in the registry.
 func (h *eventHub) ClientCount() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return len(h.clients)
+}
+
+// ClientStates returns a snapshot of all registered client states.
+func (h *eventHub) ClientStates() []WSClientState {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]WSClientState, 0, len(h.clients))
+	for _, st := range h.clients {
+		if st != nil {
+			out = append(out, *st)
+		}
+	}
+	return out
+}
+
+func (h *eventHub) nowTime() time.Time {
+	if h.now != nil {
+		return h.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func validWSClientPath(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if len(raw) > maxWSPathLen || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func validWSClientID(raw string) bool {
+	if raw == "" || len(raw) > maxWSClientIDLen {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// HandleClientMessage parses and validates a client→server WebSocket message
+// (§8: hello, state) and updates the in-memory registry. Malformed JSON,
+// invalid fields, and unknown message types are ignored without closing the
+// connection.
+func (h *eventHub) HandleClientMessage(client *eventClient, raw []byte) {
+	var envelope struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		log.Printf("daemon: ws ignoring malformed client JSON: %v", err)
+		return
+	}
+	switch envelope.Type {
+	case "hello":
+		var msg struct {
+			ClientID string `json:"clientId"`
+			Follow   *bool  `json:"follow"`
+			Path     string `json:"path"`
+			Visible  *bool  `json:"visible"`
+			Focused  *bool  `json:"focused"`
+		}
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			log.Printf("daemon: ws ignoring invalid hello payload: %v", err)
+			return
+		}
+		if !validWSClientID(msg.ClientID) || !validWSClientPath(msg.Path) {
+			log.Printf("daemon: ws ignoring invalid hello fields (clientId=%q path=%q)", msg.ClientID, msg.Path)
+			return
+		}
+		now := h.nowTime()
+		h.mu.Lock()
+		if st, ok := h.clients[client]; ok && st != nil {
+			st.ClientID = msg.ClientID
+			if msg.Follow != nil {
+				st.Follow = *msg.Follow
+			}
+			st.Path = msg.Path
+			if msg.Visible != nil {
+				st.Visible = *msg.Visible
+			}
+			if msg.Focused != nil {
+				st.Focused = *msg.Focused
+				if *msg.Focused {
+					st.LastFocusedAt = now
+				}
+			}
+		}
+		h.mu.Unlock()
+	case "state":
+		var msg struct {
+			Follow  *bool   `json:"follow"`
+			Path    *string `json:"path"`
+			Visible *bool   `json:"visible"`
+			Focused *bool   `json:"focused"`
+		}
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			log.Printf("daemon: ws ignoring invalid state payload: %v", err)
+			return
+		}
+		if msg.Path != nil && !validWSClientPath(*msg.Path) {
+			log.Printf("daemon: ws ignoring invalid state path %q", *msg.Path)
+			return
+		}
+		now := h.nowTime()
+		h.mu.Lock()
+		if st, ok := h.clients[client]; ok && st != nil {
+			if msg.Follow != nil {
+				st.Follow = *msg.Follow
+			}
+			if msg.Path != nil {
+				st.Path = *msg.Path
+			}
+			if msg.Visible != nil {
+				st.Visible = *msg.Visible
+			}
+			if msg.Focused != nil {
+				st.Focused = *msg.Focused
+				if *msg.Focused {
+					st.LastFocusedAt = now
+				}
+			}
+		}
+		h.mu.Unlock()
+	default:
+		log.Printf("daemon: ws ignoring unknown client message type %q", envelope.Type)
+	}
+}
+
+func (h *eventHub) enqueue(client *eventClient, payload []byte) {
+	select {
+	case client.send <- payload:
+	default:
+		// A slow client must never block artifact mutations. Dropping its
+		// oldest queued event leaves it able to receive the next state change.
+		select {
+		case <-client.send:
+		default:
+		}
+		select {
+		case client.send <- payload:
+		default:
+		}
+	}
 }
 
 func (h *eventHub) Broadcast(event types.Event) {
@@ -60,20 +238,7 @@ func (h *eventHub) Broadcast(event types.Event) {
 		return
 	}
 	for client := range h.clients {
-		select {
-		case client.send <- payload:
-		default:
-			// A slow client must never block artifact mutations. Dropping its
-			// oldest queued event leaves it able to receive the next state change.
-			select {
-			case <-client.send:
-			default:
-			}
-			select {
-			case client.send <- payload:
-			default:
-			}
-		}
+		h.enqueue(client, payload)
 	}
 }
 
@@ -113,6 +278,11 @@ func (s *Server) onVersionCommit(res *versioning.CommitResult) {
 		Type:       "version.created",
 		ProjectID:  res.Artifact.ProjectID,
 		ArtifactID: res.Artifact.ID,
+		Actor: &types.EventActor{
+			Actor:      res.Version.Actor,
+			TokenName:  res.Version.TokenName,
+			AgentLabel: res.Version.AgentLabel,
+		},
 		Payload: map[string]any{
 			"artifact": res.Artifact,
 			"version":  res.Version,
@@ -134,4 +304,5 @@ func (s *Server) onVersionCommit(res *versioning.CommitResult) {
 		},
 		Timestamp: now,
 	})
+	s.emitVersionActivity(res)
 }

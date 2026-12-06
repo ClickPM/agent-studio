@@ -90,6 +90,13 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		ProjectID:  project.ID,
 		Action:     "project.create",
 	})
+	s.emitAgentActivity(agentActivityEvent{
+		Actor:      principal.Actor,
+		TokenName:  principal.TokenName,
+		AgentLabel: principal.AgentLabel,
+		ProjectID:  project.ID,
+		Action:     "project.create",
+	})
 	s.hub.Broadcast(types.Event{
 		Type:      "project.created",
 		ProjectID: project.ID,
@@ -157,6 +164,13 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	principal := versioningPrincipal(r, "")
 	s.recordActivity(r.Context(), store.ActivityInput{
+		Actor:      principal.Actor,
+		TokenName:  principal.TokenName,
+		AgentLabel: principal.AgentLabel,
+		ProjectID:  project.ID,
+		Action:     "project.update",
+	})
+	s.emitAgentActivity(agentActivityEvent{
 		Actor:      principal.Actor,
 		TokenName:  principal.TokenName,
 		AgentLabel: principal.AgentLabel,

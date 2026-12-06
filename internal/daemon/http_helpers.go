@@ -259,9 +259,14 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 	}()
 	go client.writeLoop()
+	conn.SetReadLimit(64 << 10)
 	for {
-		if _, _, err := conn.ReadMessage(); err != nil {
+		msgType, data, err := conn.ReadMessage()
+		if err != nil {
 			return
+		}
+		if msgType == websocket.TextMessage {
+			s.hub.HandleClientMessage(client, data)
 		}
 	}
 }

@@ -40,7 +40,7 @@ type ViewportPreset = 'desktop' | 'tablet' | 'mobile' | 'full';
 
 const WIDTHS: Record<Exclude<ViewportPreset, 'full'>, number> = { desktop: 1280, tablet: 768, mobile: 390 };
 
-export function PageEditor({ artifact, revision, api }: EditorProps) {
+export function PageEditor({ artifact, revision, api, readOnly = false }: EditorProps) {
   const [source, setSource] = useState('');
   const [savedSource, setSavedSource] = useState('');
   const [manifest, setManifest] = useState<ArtifactManifest>({ capabilities: [] });
@@ -55,7 +55,10 @@ export function PageEditor({ artifact, revision, api }: EditorProps) {
     setLoading(true);
     setError(null);
     try {
-      const [html, manifestSource] = await Promise.all([api.readFile('index.html'), api.readFile('.artifact.json')]);
+      const [html, manifestSource] = await Promise.all([
+        api.readFile('index.html'),
+        api.readFile('.artifact.json').catch(() => '{"capabilities":[]}'),
+      ]);
       const parsed = JSON.parse(manifestSource) as ArtifactManifest;
       const capabilities = Array.isArray(parsed.capabilities)
         ? parsed.capabilities.filter((value): value is string => typeof value === 'string')
@@ -65,7 +68,6 @@ export function PageEditor({ artifact, revision, api }: EditorProps) {
       setSource(html);
       setSavedSource(html);
       setManifest({ ...parsed, capabilities });
-      setReloadKey((key) => key + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -133,7 +135,7 @@ export function PageEditor({ artifact, revision, api }: EditorProps) {
         </div>
         <div className="page-toolbar-actions">
           <IconButton label="Reload preview" onClick={() => setReloadKey((key) => key + 1)}><RotateCcw size={16} aria-hidden="true" /></IconButton>
-          <Button variant="primary" size="sm" onClick={() => void saveSource()} disabled={saving || source === savedSource}>{saving ? <Spinner label="Saving page" /> : <Save size={14} aria-hidden="true" />} Save</Button>
+          <Button variant="primary" size="sm" onClick={() => void saveSource()} disabled={readOnly || saving || source === savedSource}>{saving ? <Spinner label="Saving page" /> : <Save size={14} aria-hidden="true" />} Save</Button>
         </div>
       </header>
       {error ? <div className="inline-error page-error" role="alert">{error}</div> : null}
@@ -143,15 +145,15 @@ export function PageEditor({ artifact, revision, api }: EditorProps) {
           {loading ? <div className="editor-loading"><Spinner label="Loading page" /></div> : null}
           <div className={cx('page-device', preset === 'full' && 'is-full')} style={preset === 'full' ? undefined : { width: WIDTHS[preset] }}>
             {previewUrl ? (
-              <iframe key={`${reloadKey}-${preset}`} title="Page preview" src={previewUrl} sandbox={ARTIFACT_IFRAME_SANDBOX} allow={allow || undefined} />
+              <iframe data-testid="canvas-frame" key={`${reloadKey}-${preset}`} title="Page preview" src={previewUrl} sandbox={ARTIFACT_IFRAME_SANDBOX} allow={allow || undefined} />
             ) : null}
           </div>
         </main>
 
         <aside className="page-source-panel">
           <header><div><Code2 size={16} aria-hidden="true" /><h2>index.html</h2></div><Badge>HTML</Badge></header>
-          <textarea value={source} onChange={(event) => setSource(event.target.value)} spellCheck={false} aria-label="Page HTML source" />
-          <footer><span>{source.split('\n').length} lines</span><Button variant="ghost" size="sm" onClick={() => void saveSource()} disabled={saving || source === savedSource}><Save size={13} aria-hidden="true" /> Save</Button></footer>
+          <textarea value={source} readOnly={readOnly} onChange={(event) => setSource(event.target.value)} spellCheck={false} aria-label="Page HTML source" />
+          <footer><span>{source.split('\n').length} lines</span><Button variant="ghost" size="sm" onClick={() => void saveSource()} disabled={readOnly || saving || source === savedSource}><Save size={13} aria-hidden="true" /> Save</Button></footer>
         </aside>
 
         <aside className="page-manifest-panel">
@@ -168,7 +170,7 @@ export function PageEditor({ artifact, revision, api }: EditorProps) {
           <Field label="Manifest JSON">
             <textarea className="code-input" value={JSON.stringify(manifest, null, 2)} readOnly rows={8} aria-label="Artifact manifest JSON" />
           </Field>
-          <Button variant="secondary" size="sm" onClick={() => void saveManifest()} disabled={saving}><Save size={14} aria-hidden="true" /> Save capabilities</Button>
+          <Button variant="secondary" size="sm" onClick={() => void saveManifest()} disabled={readOnly || saving}><Save size={14} aria-hidden="true" /> Save capabilities</Button>
         </aside>
       </div>
     </div>

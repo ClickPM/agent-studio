@@ -34,6 +34,30 @@ export interface PublishResult {
   presented: PresentedRecord;
 }
 
+export interface VersionListResult {
+  versions: VersionMetaRecord[];
+  nextBefore: number | null;
+}
+
+export interface VersionDetailResult {
+  version: VersionMetaRecord;
+  files: FileMetaRecord[];
+}
+
+export interface DiffModifiedRecord {
+  path: string;
+  from: FileMetaRecord;
+  to: FileMetaRecord;
+}
+
+export interface DiffResult {
+  from: number;
+  to: number;
+  added: FileMetaRecord[];
+  deleted: FileMetaRecord[];
+  modified: DiffModifiedRecord[];
+}
+
 export interface FileContentResult {
   path: string;
   version: number;
@@ -67,12 +91,47 @@ export interface ContentUrlResult {
   expiresAt: string;
 }
 
+export interface EventActor {
+  actor: string;
+  tokenName: string;
+  agentLabel: string;
+}
+
 export interface StudioEvent {
   type: string;
   projectId?: string;
   artifactId?: string;
+  actor?: EventActor;
   payload?: unknown;
   timestamp: number;
+}
+
+export interface WSHelloMessage {
+  type: 'hello';
+  clientId: string;
+  follow: boolean;
+  path: string;
+}
+
+export interface WSStateMessage {
+  type: 'state';
+  follow: boolean;
+  path: string;
+  visible: boolean;
+  focused: boolean;
+}
+
+export function buildHelloMessage(clientId: string, follow: boolean, path: string): WSHelloMessage {
+  return { type: 'hello', clientId, follow, path };
+}
+
+export function buildStateMessage(
+  follow: boolean,
+  path: string,
+  visible: boolean,
+  focused: boolean,
+): WSStateMessage {
+  return { type: 'state', follow, path, visible, focused };
 }
 
 export class StudioApiError extends Error {
@@ -179,6 +238,9 @@ export interface StudioClient {
   listTypes: () => Promise<{ types: TypeSpecRecord[] }>;
   importClaudeType: (input: { srcPath: string; id: string; name?: string }) => Promise<{ type: TypeSpecRecord }>;
   listProjects: () => Promise<{ projects: ProjectRecord[] }>;
+  createProject: (input: { name: string; slug?: string; description?: string; designSystemId?: string }) => Promise<{ project: ProjectRecord }>;
+  getProject: (idOrSlug: string) => Promise<{ project: ProjectRecord }>;
+  updateProject: (idOrSlug: string, input: { name?: string; description?: string; designSystemId?: string | null }) => Promise<{ project: ProjectRecord }>;
   listActivity: (filters?: { project?: string; limit?: number }) => Promise<{ activity: ActivityRecord[] }>;
   listArtifacts: (filters?: { project?: string; type?: string; q?: string; includeDeleted?: boolean; limit?: number; cursor?: string }) => Promise<{ artifacts: ArtifactRecord[]; nextCursor: string | null }>;
   createArtifact: (input: { project?: string; type: string; title: string; designSystemId?: string }) => Promise<PublishResult>;
@@ -187,6 +249,10 @@ export interface StudioClient {
   updateArtifact: (id: string, input: { title?: string; project?: string; designSystemId?: string }) => Promise<{ artifact: ArtifactRecord; version?: number }>;
   deleteArtifact: (id: string) => Promise<{ deleted: true }>;
   restoreArtifact: (id: string) => Promise<{ artifact: ArtifactRecord }>;
+  listVersions: (id: string, opts?: { limit?: number; before?: number }) => Promise<VersionListResult>;
+  getVersion: (id: string, version: number) => Promise<VersionDetailResult>;
+  getDiff: (id: string, from: number, to?: number) => Promise<DiffResult>;
+  rollbackArtifact: (id: string, input: { toVersion: number; baseVersion?: number; message?: string }) => Promise<PublishResult>;
   listFiles: (id: string, version?: number) => Promise<{ version: number; files: FileMetaRecord[] }>;
   readFile: (id: string, path: string, version?: number) => Promise<FileContentResult>;
   writeFile: (id: string, path: string, content: string) => Promise<{ path: string; bytes: number; version?: number }>;
@@ -216,7 +282,7 @@ export interface StudioClient {
   resolveComment: (id: string, commentId: string) => Promise<unknown>;
   check: (id: string, version?: number) => Promise<CheckResult>;
   generateDesignSystem: (id: string) => Promise<PublishResult>;
-  installDesignSystem: (id: string, designSystemId?: string) => Promise<PublishResult>;
+  installDesignSystem: (id: string, input?: string | { designSystemId?: string; baseVersion?: number }) => Promise<PublishResult>;
   extractTaste: (id: string, url: string, applyToTokens?: boolean) => Promise<TasteResult>;
   exportArtifact: (id: string, format: string, options?: Record<string, unknown>) => Promise<ExportResultRecord>;
 }
@@ -234,6 +300,10 @@ export function createStudioClient(base = API_BASE): StudioClient {
     listTypes: () => request(base, '/api/types'),
     importClaudeType: (input) => post('/api/types/import-claude', input),
     listProjects: () => request(base, '/api/projects'),
+    createProject: (input) => post('/api/projects', input),
+    getProject: (idOrSlug) => request(base, `/api/projects/${encodeURIComponent(idOrSlug)}`),
+    updateProject: (idOrSlug, input) =>
+      request(base, `/api/projects/${encodeURIComponent(idOrSlug)}`, { method: 'PATCH', body: JSON.stringify(input) }),
     listActivity: (filters = {}) => request(base, `/api/activity${query({ project: filters.project, limit: filters.limit })}`),
     listArtifacts: (filters = {}) =>
       request(
@@ -253,6 +323,10 @@ export function createStudioClient(base = API_BASE): StudioClient {
     updateArtifact: (id, input) => request(base, artifactPath(id), { method: 'PATCH', body: JSON.stringify(input) }),
     deleteArtifact: (id) => request(base, artifactPath(id), { method: 'DELETE' }),
     restoreArtifact: (id) => post(artifactPath(id, '/restore'), {}),
+    listVersions: (id, opts = {}) => request(base, artifactPath(id, `/versions${query({ limit: opts.limit, before: opts.before })}`)),
+    getVersion: (id, version) => request(base, artifactPath(id, `/versions/${version}`)),
+    getDiff: (id, from, to) => request(base, artifactPath(id, `/diff${query({ from, to })}`)),
+    rollbackArtifact: (id, input) => post(artifactPath(id, '/rollback'), input),
     listFiles: (id, version) => request(base, artifactPath(id, `/files${query({ version })}`)),
     readFile: (id, path, version) => request(base, artifactPath(id, `/file${query({ path, version })}`)),
     writeFile: (id, path, content) =>
@@ -280,7 +354,10 @@ export function createStudioClient(base = API_BASE): StudioClient {
     resolveComment: (id, commentId) => post(artifactPath(id, `/comments/${encodeURIComponent(commentId)}/resolve`)),
     check: (id, version) => post(artifactPath(id, `/check${query({ version })}`)),
     generateDesignSystem: (id) => post(artifactPath(id, '/design-system/generate'), {}),
-    installDesignSystem: (id, designSystemId) => post(artifactPath(id, '/design-system/install'), designSystemId ? { designSystemId } : {}),
+    installDesignSystem: (id, input) => {
+      const body = typeof input === 'string' ? { designSystemId: input } : (input ?? {});
+      return post(artifactPath(id, '/design-system/install'), body);
+    },
     extractTaste: (id, url, applyToTokens = false) => post(artifactPath(id, '/taste'), { url, applyToTokens }),
     exportArtifact: (id, format, options = {}) => post(artifactPath(id, '/export'), { format, ...options }),
   };
@@ -292,20 +369,28 @@ export function createEditorAPI(
   artifactId: string,
   contentBaseUrl: string,
   onVersionUpdate?: (version: number) => void,
+  previewVersion?: number | null,
 ): EditorAPI {
+  const versionParam = typeof previewVersion === 'number' && previewVersion >= 1 ? previewVersion : undefined;
+  const readOnly = versionParam !== undefined;
+  const assertWritable = () => {
+    if (readOnly) throw new Error('Read-only version preview cannot be modified');
+  };
   const notifyVersion = (result: { version?: number } | void) => {
     if (result && typeof result.version === 'number' && result.version > 0) {
       onVersionUpdate?.(result.version);
     }
   };
   return {
-    readFile: async (path) => (await studioClient.readFile(artifactId, path)).content,
+    readFile: async (path) => (await studioClient.readFile(artifactId, path, versionParam)).content,
     writeFile: async (path, content) => {
+      assertWritable();
       const result = await studioClient.writeFile(artifactId, path, content);
       notifyVersion(result);
     },
-    listFiles: async () => (await studioClient.listFiles(artifactId)).files.map((file) => file.path),
+    listFiles: async () => (await studioClient.listFiles(artifactId, versionParam)).files.map((file) => file.path),
     patchDC: async (input) => {
+      assertWritable();
       const result = await studioClient.patchDC(artifactId, input);
       notifyVersion(result);
       return result.content;
@@ -313,19 +398,23 @@ export function createEditorAPI(
     getData: <T = unknown>(path: string) => studioClient.getData<T>(artifactId, path),
     listData: (dir) => studioClient.listData(artifactId, dir),
     setData: async (path, value) => {
+      assertWritable();
       const result = await studioClient.setData(artifactId, path, value);
       notifyVersion(result);
     },
     patchData: async (path, patch) => {
+      assertWritable();
       const result = await studioClient.patchData(artifactId, path, patch);
       notifyVersion(result);
     },
     deleteData: async (path) => {
+      assertWritable();
       const result = await studioClient.deleteData(artifactId, path);
       notifyVersion(result);
     },
     evalSheets: async (path) => (await studioClient.evalSheets(artifactId, path)).sheets,
     importCSV: async (csv, sheetName) => {
+      assertWritable();
       const result = await studioClient.importCSV(artifactId, csv, sheetName);
       notifyVersion(result);
       return result;
@@ -340,9 +429,11 @@ export interface StudioSocketOptions {
   url?: string;
   onEvent: (event: StudioEvent) => void;
   onStatus: (connected: boolean) => void;
+  onOpen?: (send: (payload: object) => boolean) => void;
 }
 
 export interface StudioSocketConnection {
+  send: (payload: object) => boolean;
   close: () => void;
 }
 
@@ -351,6 +442,16 @@ export function connectStudioSocket(options: StudioSocketOptions): StudioSocketC
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let attempt = 0;
   let closed = false;
+
+  const send = (payload: object): boolean => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      socket.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   const scheduleReconnect = () => {
     if (closed) return;
@@ -372,6 +473,7 @@ export function connectStudioSocket(options: StudioSocketOptions): StudioSocketC
     socket.addEventListener('open', () => {
       attempt = 0;
       options.onStatus(true);
+      options.onOpen?.(send);
     });
     socket.addEventListener('message', (message) => {
       try {
@@ -392,6 +494,7 @@ export function connectStudioSocket(options: StudioSocketOptions): StudioSocketC
 
   connect();
   return {
+    send,
     close: () => {
       closed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
