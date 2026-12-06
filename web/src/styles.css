@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+:root {
+  --studio-bg: #0b0b0c;
+  --studio-surface: #121215;
+  --studio-surface-2: #18181c;
+  --studio-border: rgba(255, 255, 255, 0.08);
+  --studio-ink: #ededed;
+  --studio-ink-muted: #9e9ea8;
+  --studio-accent: #3b82f6;
+}
+
+.theme-light {
+  --studio-bg: #f6f6f7;
+  --studio-surface: #ffffff;
+  --studio-surface-2: #f1f1f3;
+  --studio-border: rgba(15, 23, 42, 0.09);
+  --studio-ink: #111114;
+  --studio-ink-muted: #5b5b66;
+  --studio-accent: #2563eb;
+}
+
+html, body, #root {
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--studio-bg);
+  color: var(--studio-ink);
+}
