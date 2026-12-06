@@ -159,9 +159,24 @@ if [ -e "$SMOKE_HOME/daemon.json" ]; then
   exit 1
 fi
 
-echo "==> [5/5] Agent-facing prose budget check"
+echo "==> [5/5] Executable invariants & prose budget check"
+if grep -n "useState" web/packages/canvas-engine/CanvasViewport.tsx >/dev/null; then
+  echo "FAIL: CanvasViewport.tsx must not use React useState in the render loop" >&2
+  exit 1
+fi
+if grep -rnE "h-screen|100vh|WaveThreeSlot" web/src/ >/dev/null; then
+  echo "FAIL: web/src/ contains forbidden h-screen/100vh or placeholder slot" >&2
+  exit 1
+fi
+if grep -rnE --include='*.go' --include='*.ts' --include='*.tsx' "\b(TODO|FIXME)\b" internal/ cmd/ web/src/ >/dev/null; then
+  echo "FAIL: production source contains TODO/FIXME stubs" >&2
+  exit 1
+fi
 AGENTS_BYTES=$(wc -c < AGENTS.md)
-SKILL_BYTES=$(wc -c < skills/studio/SKILL.md)
+SKILL_BYTES=0
+if [ -f skills/studio/SKILL.md ]; then
+  SKILL_BYTES=$(wc -c < skills/studio/SKILL.md)
+fi
 if [ "$AGENTS_BYTES" -gt 2500 ]; then
   echo "FAIL: AGENTS.md exceeds 2500 bytes ($AGENTS_BYTES bytes). Convert rules to tests/linters!"
   exit 1
