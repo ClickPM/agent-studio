@@ -134,8 +134,10 @@ acc_pass "unsafe paths, case-folding and Unicode-normalization collisions are re
 # --- concurrency: 20 parallel writers, no lost updates ---
 V=$(version_count "$DESIGN")
 PAR_PIDS=()
+PAR_AUTH=()
+if [ -n "${TOKEN:-}" ]; then PAR_AUTH=(-H "Authorization: Bearer $TOKEN"); fi
 for i in $(seq 1 20); do
-  curl -sS -o /dev/null -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' \
+  curl -sS -o /dev/null -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' ${PAR_AUTH[@]+"${PAR_AUTH[@]}"} \
     --data-binary "{\"content\":\"parallel $i\"}" "$DAEMON_URL/api/artifacts/$DESIGN/file?path=project/par/$i.txt" >"$ACC_TMP/par-$i.status" &
   PAR_PIDS+=($!)
 done
