@@ -9,8 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -473,17 +475,17 @@ func TestMigrateV1ToV2CollidingPaths(t *testing.T) {
 
 func TestFilterMigratedCandidatesCollisions(t *testing.T) {
 	candidates := []migrationCandidate{
-		{relPath: "caf\u00e9.txt"},    // NFC: bytes c3 a9 (sorts after NFD 65 cc 81)
-		{relPath: "cafe\u0301.txt"},   // NFD: bytes 65 cc 81 (kept first in byte order)
-		{relPath: "STRASSE.txt"},      // bytes 53 ... (kept)
-		{relPath: "stra\u00dfe.txt"},  // bytes 73 ... (skipped)
-		{relPath: "\u212a.txt"},       // Kelvin: bytes e2 84 aa (skipped)
-		{relPath: "k.txt"},            // ASCII k: bytes 6b (kept)
-		{relPath: "e\u0301/x.txt"},    // NFD dir: bytes 65 cc 81 2f (kept)
-		{relPath: "\u00e9"},           // NFC file colliding with NFD dir: bytes c3 a9 (skipped)
-		{relPath: "ok.txt"},           // non-colliding (kept)
+		{relPath: "caf\u00e9.txt"},   // NFC: bytes c3 a9 (sorts after NFD 65 cc 81)
+		{relPath: "cafe\u0301.txt"},  // NFD: bytes 65 cc 81 (kept first in byte order)
+		{relPath: "STRASSE.txt"},     // bytes 53 ... (kept)
+		{relPath: "stra\u00dfe.txt"}, // bytes 73 ... (skipped)
+		{relPath: "\u212a.txt"},      // Kelvin: bytes e2 84 aa (skipped)
+		{relPath: "k.txt"},           // ASCII k: bytes 6b (kept)
+		{relPath: "e\u0301/x.txt"},   // NFD dir: bytes 65 cc 81 2f (kept)
+		{relPath: "\u00e9"},          // NFC file colliding with NFD dir: bytes c3 a9 (skipped)
+		{relPath: "ok.txt"},          // non-colliding (kept)
 	}
-	kept, errs := filterMigratedCandidates("art-1", candidates)
+	kept, errs := filterMigratedCandidateItems(candidates)
 	gotKept := make([]string, len(kept))
 	for i, c := range kept {
 		gotKept[i] = c.relPath
@@ -502,8 +504,539 @@ func TestFilterMigratedCandidatesCollisions(t *testing.T) {
 		t.Fatalf("errs = %+v, want %d errors", errs, len(wantErrs))
 	}
 	for _, e := range errs {
-		if want, ok := wantErrs[e.Path]; !ok || e.Reason != want {
+		if want, ok := wantErrs[e.relPath]; !ok || e.reason != want {
 			t.Fatalf("unexpected error %+v, want reason %q", e, want)
 		}
+	}
+}
+
+func collectWorkTreeFiles(t *testing.T, root string) map[string][]byte {
+	t.Helper()
+	got := make(map[string][]byte)
+	err := filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if current == root || entry.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, current)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(current)
+		if err != nil {
+			return err
+		}
+		got[filepath.ToSlash(rel)] = data
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk work tree %s: %v", root, err)
+	}
+	return got
+}
+
+func writeLegacyFile(t *testing.T, root, rel string, data []byte) string {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatalf("mkdir for %s: %v", rel, err)
+	}
+	if err := os.WriteFile(full, data, 0o644); err != nil {
+		t.Fatalf("write %s: %v", rel, err)
+	}
+	return full
+}
+
+func createLegacyV1DB(t *testing.T, home string, userVersion int, rows []struct{ id, typ, title, root string }) {
+	t.Helper()
+	dbPath := filepath.Join(home, "studio.db")
+	legacyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacyDB.Close()
+	if _, err := legacyDB.Exec(legacyV1Schema); err != nil {
+		t.Fatal(err)
+	}
+	if userVersion > 0 {
+		if _, err := legacyDB.Exec("PRAGMA user_version = 1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, row := range rows {
+		if _, err := legacyDB.Exec(
+			`INSERT INTO artifacts (id, type, title, root_dir, design_system_id, session_id, agent_name, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, '', 'sess-legacy', 'claude', ?, ?)`,
+			row.id, row.typ, row.title, row.root, now, now,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMigrateV1ToV2QuarantinesTempAndInvalidPaths(t *testing.T) {
+	home := t.TempDir()
+	artID := "legacy-dirty"
+	artRoot := filepath.Join(home, "artifacts", artID)
+	extID := "legacy-ext-dirty"
+	extRoot := filepath.Join(t.TempDir(), "external-root")
+
+	validFiles := map[string][]byte{
+		"index.html":            []byte("<h1>clean</h1>"),
+		"project/home.dc.html":  []byte("<main>ok</main>"),
+		"project/assets/a.json": []byte(`{"ok":true}`),
+	}
+	for rel, content := range validFiles {
+		writeLegacyFile(t, artRoot, rel, content)
+	}
+	keepInfoBefore, err := os.Stat(filepath.Join(artRoot, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	depth17 := strings.Repeat("d/", 16) + "deep.txt"
+	quarantinedSpec := map[string]struct {
+		content    []byte
+		wantReason string
+	}{
+		".studio-write-123":               {[]byte("partial-write"), "v1 temporary file"},
+		"project/.studio-tmp-456":         {[]byte("partial-tmp"), "v1 temporary file"},
+		"project/.studio-mcp-789":         {[]byte("partial-mcp"), "v1 temporary file"},
+		"nested/sub/.studio-stage-1":      {[]byte("partial-stage"), "v1 temporary file"},
+		"frames/.studio-frame-2":          {[]byte("partial-frame"), "v1 temporary file"},
+		"project/odd:name.txt":            {[]byte("colon-bytes"), "colon is not allowed"},
+		`project/bad\name.txt`:            {[]byte("backslash-bytes"), "backslash is not allowed"},
+		"project/ctrl\tname.txt":          {[]byte("control-bytes"), "control characters are not allowed"},
+		depth17:                           {[]byte("too-deep-bytes"), "path depth 17 exceeds 16"},
+		".studio-x":                       {[]byte("top-level-studio"), "paths starting with .studio are reserved"},
+		".studio-dir/inside-reserved.txt": {[]byte("dir-studio"), "paths starting with .studio are reserved"},
+	}
+	for rel, spec := range quarantinedSpec {
+		writeLegacyFile(t, artRoot, rel, spec.content)
+	}
+
+	// External root artifact with a leftover file: original directory must stay untouched.
+	writeLegacyFile(t, extRoot, "index.html", []byte("<h1>ext</h1>"))
+	extLeftoverPath := writeLegacyFile(t, extRoot, ".studio-write-ext", []byte("ext-leftover"))
+
+	createLegacyV1DB(t, home, 1, []struct{ id, typ, title, root string }{
+		{artID, "design", "Dirty Design", artRoot},
+		{extID, "page", "Dirty External", extRoot},
+	})
+
+	s, err := New(home)
+	if err != nil {
+		t.Fatalf("migration failed: %v", err)
+	}
+	defer s.Close()
+
+	// Zero-copy artifact must have materialized_version = 1 and preserve valid files untouched.
+	art, err := s.Get(artID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if art.CurrentVersion != 1 || art.MaterializedVersion != 1 {
+		t.Fatalf("artifact versions = (current=%d, materialized=%d), want (1, 1)", art.CurrentVersion, art.MaterializedVersion)
+	}
+	keepInfoAfter, err := os.Stat(filepath.Join(artRoot, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(keepInfoBefore, keepInfoAfter) {
+		t.Fatal("zero-copy valid file was rewritten instead of kept in place")
+	}
+
+	// Verify v1 manifest contains ONLY the valid files.
+	manifest, err := s.LoadVersionManifest(context.Background(), artID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest) != len(validFiles) {
+		t.Fatalf("manifest has %d files (%+v), want %d", len(manifest), manifest, len(validFiles))
+	}
+	for _, vf := range manifest {
+		if _, ok := validFiles[vf.Path]; !ok {
+			t.Fatalf("unexpected path in manifest: %q", vf.Path)
+		}
+	}
+
+	// Verify work tree strictly matches manifest (all quarantined originals removed).
+	workFiles := collectWorkTreeFiles(t, artRoot)
+	if len(workFiles) != len(validFiles) {
+		t.Fatalf("work tree has %d files, want %d: %v", len(workFiles), len(validFiles), workFiles)
+	}
+	for rel, wantBytes := range validFiles {
+		if !bytes.Equal(workFiles[rel], wantBytes) {
+			t.Fatalf("work tree %q = %q, want %q", rel, workFiles[rel], wantBytes)
+		}
+	}
+	// Empty directories left behind by quarantined files should be pruned.
+	for _, prunedDir := range []string{"nested", "frames", ".studio-dir", "d"} {
+		if _, err := os.Stat(filepath.Join(artRoot, prunedDir)); !os.IsNotExist(err) {
+			t.Fatalf("empty dir %q was not pruned: err=%v", prunedDir, err)
+		}
+	}
+
+	// Verify report entries and quarantine files byte-for-byte.
+	reportBytes, err := os.ReadFile(filepath.Join(home, "migrations", "v2-report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report MigrationReport
+	if err := json.Unmarshal(reportBytes, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Files != len(validFiles)+1 {
+		t.Fatalf("report.Files = %d, want %d", report.Files, len(validFiles)+1)
+	}
+	errByKey := make(map[string]MigrationError, len(report.Errors))
+	for _, e := range report.Errors {
+		key := e.ArtifactID + ":" + e.Path
+		if _, dup := errByKey[key]; dup {
+			t.Fatalf("duplicate report error for %s", key)
+		}
+		errByKey[key] = e
+	}
+	if len(report.Errors) != len(quarantinedSpec)+1 {
+		t.Fatalf("len(report.Errors) = %d, want %d: %+v", len(report.Errors), len(quarantinedSpec)+1, report.Errors)
+	}
+	absHome, err := filepath.Abs(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel, spec := range quarantinedSpec {
+		e, ok := errByKey[artID+":"+rel]
+		if !ok {
+			t.Fatalf("missing report error for %s", rel)
+		}
+		if e.Reason != spec.wantReason {
+			t.Fatalf("error reason for %q = %q, want %q", rel, e.Reason, spec.wantReason)
+		}
+		wantQPath := filepath.Join(absHome, "migrations", "v2-quarantine", artID, filepath.FromSlash(rel))
+		if !filepath.IsAbs(e.QuarantinedTo) || e.QuarantinedTo != wantQPath {
+			t.Fatalf("quarantinedTo for %q = %q, want %q", rel, e.QuarantinedTo, wantQPath)
+		}
+		gotBytes, err := os.ReadFile(e.QuarantinedTo)
+		if err != nil || !bytes.Equal(gotBytes, spec.content) {
+			t.Fatalf("quarantined bytes for %q = (%q, %v), want %q", rel, gotBytes, err, spec.content)
+		}
+	}
+
+	// Verify external root artifact: original leftover untouched, quarantine copy made, materialized work tree clean.
+	extErr, ok := errByKey[extID+":.studio-write-ext"]
+	if !ok || extErr.Reason != "v1 temporary file" || extErr.QuarantinedTo == "" {
+		t.Fatalf("external leftover error = %+v (ok=%v)", extErr, ok)
+	}
+	if got, err := os.ReadFile(extErr.QuarantinedTo); err != nil || !bytes.Equal(got, []byte("ext-leftover")) {
+		t.Fatalf("external quarantine bytes = (%q, %v)", got, err)
+	}
+	if got, err := os.ReadFile(extLeftoverPath); err != nil || !bytes.Equal(got, []byte("ext-leftover")) {
+		t.Fatalf("external original directory was modified: (%q, %v)", got, err)
+	}
+	extWorkFiles := collectWorkTreeFiles(t, filepath.Join(home, "artifacts", extID))
+	if len(extWorkFiles) != 1 || !bytes.Equal(extWorkFiles["index.html"], []byte("<h1>ext</h1>")) {
+		t.Fatalf("external materialized work tree = %v", extWorkFiles)
+	}
+
+	// Verify quarantine overwrite on re-run replaces existing copy cleanly.
+	overwriteSrc := filepath.Join(t.TempDir(), "updated.bin")
+	if err := os.WriteFile(overwriteSrc, []byte("updated-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest, err := quarantineFile(home, artID, ".studio-write-123", overwriteSrc)
+	if err != nil {
+		t.Fatalf("quarantineFile overwrite failed: %v", err)
+	}
+	if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, []byte("updated-bytes")) {
+		t.Fatalf("overwritten quarantine copy = (%q, %v), want updated-bytes", got, err)
+	}
+}
+
+func TestMigrateV1ToV2CollisionQuarantine(t *testing.T) {
+	// Exercise collision quarantine through partitionAndQuarantineCandidates — the
+	// exact helper migrateV1ToV2 calls — using distinct real on-disk files with
+	// synthetic colliding relPaths so every collision class runs on macOS APFS
+	// without skipping.
+	home := t.TempDir()
+	srcDir := t.TempDir()
+	artID := "art-collision-quarantine"
+
+	mkSrc := func(name, content string) string {
+		p := filepath.Join(srcDir, name)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	regularFiles := []migrationCandidate{
+		{relPath: "cafe\u0301.txt", diskPath: mkSrc("f1", "kept-nfd")},
+		{relPath: "caf\u00e9.txt", diskPath: mkSrc("f2", "dropped-nfc-bytes")},
+		{relPath: "Notes.txt", diskPath: mkSrc("f3", "kept-upper")},
+		{relPath: "notes.txt", diskPath: mkSrc("f4", "dropped-lower-bytes")},
+		{relPath: "STRASSE.txt", diskPath: mkSrc("f5", "kept-strasse")},
+		{relPath: "stra\u00dfe.txt", diskPath: mkSrc("f6", "dropped-eszett-bytes")},
+		{relPath: "fi.txt", diskPath: mkSrc("f7", "kept-fi")},
+		{relPath: "\ufb01.txt", diskPath: mkSrc("f8", "dropped-ligature-bytes")},
+		{relPath: "e\u0301/x.txt", diskPath: mkSrc("f9", "kept-dir-child")},
+		{relPath: "\u00e9", diskPath: mkSrc("f10", "dropped-file-vs-dir")},
+		// Invalid/temp paths must be classified before collision filtering.
+		{relPath: "project/.studio-tmp-1", diskPath: mkSrc("f11", "temp-leftover-bytes")},
+	}
+
+	kept, quarantined, errs, err := partitionAndQuarantineCandidates(home, artID, regularFiles)
+	if err != nil {
+		t.Fatalf("partitionAndQuarantineCandidates failed: %v", err)
+	}
+	gotKept := make([]string, len(kept))
+	for i, c := range kept {
+		gotKept[i] = c.relPath
+	}
+	sort.Strings(gotKept)
+	wantKept := []string{"Notes.txt", "STRASSE.txt", "cafe\u0301.txt", "e\u0301/x.txt", "fi.txt"}
+	if strings.Join(gotKept, "|") != strings.Join(wantKept, "|") {
+		t.Fatalf("kept = %v, want %v", gotKept, wantKept)
+	}
+
+	wantQuarantined := map[string]struct {
+		reason string
+		bytes  []byte
+	}{
+		"caf\u00e9.txt":         {"collides with cafe\u0301.txt", []byte("dropped-nfc-bytes")},
+		"notes.txt":             {"collides with Notes.txt", []byte("dropped-lower-bytes")},
+		"stra\u00dfe.txt":       {"collides with STRASSE.txt", []byte("dropped-eszett-bytes")},
+		"\ufb01.txt":            {"collides with fi.txt", []byte("dropped-ligature-bytes")},
+		"\u00e9":                {"collides with e\u0301/x.txt", []byte("dropped-file-vs-dir")},
+		"project/.studio-tmp-1": {"v1 temporary file", []byte("temp-leftover-bytes")},
+	}
+	if len(quarantined) != len(wantQuarantined) || len(errs) != len(wantQuarantined) {
+		t.Fatalf("quarantined=%d errs=%d, want %d (%+v)", len(quarantined), len(errs), len(wantQuarantined), errs)
+	}
+	absHome, err := filepath.Abs(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range errs {
+		want, ok := wantQuarantined[e.Path]
+		if !ok {
+			t.Fatalf("unexpected error %+v", e)
+		}
+		wantDest := filepath.Join(absHome, "migrations", "v2-quarantine", artID, filepath.FromSlash(e.Path))
+		if e.ArtifactID != artID || e.Reason != want.reason || !filepath.IsAbs(e.QuarantinedTo) || e.QuarantinedTo != wantDest {
+			t.Fatalf("error = %+v, want artifact=%s reason=%q quarantinedTo=%q", e, artID, want.reason, wantDest)
+		}
+		gotBytes, err := os.ReadFile(e.QuarantinedTo)
+		if err != nil || !bytes.Equal(gotBytes, want.bytes) {
+			t.Fatalf("quarantined %q = (%q, %v), want %q", e.Path, gotBytes, err, want.bytes)
+		}
+	}
+
+	// Re-run with updated bytes on a colliding file must overwrite the quarantine copy cleanly.
+	if err := os.WriteFile(filepath.Join(srcDir, "f4"), []byte("dropped-lower-v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := partitionAndQuarantineCandidates(home, artID, regularFiles); err != nil {
+		t.Fatalf("re-run partitionAndQuarantineCandidates failed: %v", err)
+	}
+	gotUpdated, err := os.ReadFile(filepath.Join(absHome, "migrations", "v2-quarantine", artID, "notes.txt"))
+	if err != nil || !bytes.Equal(gotUpdated, []byte("dropped-lower-v2")) {
+		t.Fatalf("re-run quarantined notes.txt = (%q, %v), want dropped-lower-v2", gotUpdated, err)
+	}
+}
+
+func TestMigrateV1ToV2QuarantineCopyFailureAborts(t *testing.T) {
+	home := t.TempDir()
+	artID := "legacy-abort"
+	artRoot := filepath.Join(home, "artifacts", artID)
+	validPath := writeLegacyFile(t, artRoot, "index.html", []byte("<h1>stay-intact</h1>"))
+	leftoverPath := writeLegacyFile(t, artRoot, ".studio-write-abort", []byte("must-stay-untouched"))
+
+	createLegacyV1DB(t, home, 1, []struct{ id, typ, title, root string }{
+		{artID, "page", "Abort On Quarantine Failure", artRoot},
+	})
+
+	// Block quarantine directory creation by pre-creating <home>/migrations/v2-quarantine as a regular file.
+	migrationsDir := filepath.Join(home, "migrations")
+	if err := os.MkdirAll(migrationsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(migrationsDir, "v2-quarantine")
+	if err := os.WriteFile(blocker, []byte("not-a-directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := New(home); err == nil {
+		t.Fatal("New(home) succeeded despite blocked quarantine directory; want error")
+	}
+
+	// Verify DB rolled back and stayed at user_version = 1 with legacy schema intact.
+	checkDB, err := sql.Open("sqlite", filepath.Join(home, "studio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkDB.Close()
+
+	var uv int
+	if err := checkDB.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil {
+		t.Fatal(err)
+	}
+	if uv != 1 {
+		t.Fatalf("PRAGMA user_version after quarantine failure = %d, want 1", uv)
+	}
+	var rootDir string
+	if err := checkDB.QueryRow(`SELECT root_dir FROM artifacts WHERE id = ?`, artID).Scan(&rootDir); err != nil {
+		t.Fatalf("legacy artifacts table damaged: %v", err)
+	}
+	if rootDir != artRoot {
+		t.Fatalf("legacy root_dir = %q, want %q", rootDir, artRoot)
+	}
+	var versionsTable int
+	if err := checkDB.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='versions'`).Scan(&versionsTable); err != nil {
+		t.Fatal(err)
+	}
+	if versionsTable != 0 {
+		t.Fatal("versions table exists after aborted migration")
+	}
+	if _, err := os.Stat(filepath.Join(migrationsDir, "v2-report.json")); !os.IsNotExist(err) {
+		t.Fatal("v2-report.json was written despite aborted migration")
+	}
+
+	// Verify all originals are untouched byte-for-byte.
+	if got, err := os.ReadFile(validPath); err != nil || !bytes.Equal(got, []byte("<h1>stay-intact</h1>")) {
+		t.Fatalf("valid original modified: (%q, %v)", got, err)
+	}
+	if got, err := os.ReadFile(leftoverPath); err != nil || !bytes.Equal(got, []byte("must-stay-untouched")) {
+		t.Fatalf("leftover original modified: (%q, %v)", got, err)
+	}
+
+	// Removing the blocker allows a subsequent migration retry to succeed cleanly.
+	_ = checkDB.Close()
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(home)
+	if err != nil {
+		t.Fatalf("retry migration after removing blocker failed: %v", err)
+	}
+	defer s.Close()
+	if got, err := os.ReadFile(filepath.Join(home, "migrations", "v2-quarantine", artID, ".studio-write-abort")); err != nil || !bytes.Equal(got, []byte("must-stay-untouched")) {
+		t.Fatalf("retried quarantine copy = (%q, %v)", got, err)
+	}
+}
+
+func TestMigrateV1ToV2RemovalFailureLeavesRepairPending(t *testing.T) {
+	home := t.TempDir()
+	artID := "legacy-readonly-parent"
+	artRoot := filepath.Join(home, "artifacts", artID)
+	writeLegacyFile(t, artRoot, "index.html", []byte("<h1>ok</h1>"))
+	lockedFile := writeLegacyFile(t, artRoot, "locked/.studio-tmp-999", []byte("stuck-temp-bytes"))
+	lockedDir := filepath.Dir(lockedFile)
+
+	createLegacyV1DB(t, home, 1, []struct{ id, typ, title, root string }{
+		{artID, "page", "Readonly Parent", artRoot},
+	})
+
+	if err := os.Chmod(lockedDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
+
+	s, err := New(home)
+	if err != nil {
+		t.Fatalf("migration should succeed despite post-commit removal failure: %v", err)
+	}
+	defer s.Close()
+
+	// Artifact must remain at materialized_version = 0 so startup RepairAll rebuilds it.
+	art, err := s.Get(artID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if art.CurrentVersion != 1 || art.MaterializedVersion != 0 {
+		t.Fatalf("artifact versions = (current=%d, materialized=%d), want (1, 0)", art.CurrentVersion, art.MaterializedVersion)
+	}
+
+	// Quarantine copy must be present byte-for-byte.
+	qPath := filepath.Join(home, "migrations", "v2-quarantine", artID, "locked", ".studio-tmp-999")
+	if got, err := os.ReadFile(qPath); err != nil || !bytes.Equal(got, []byte("stuck-temp-bytes")) {
+		t.Fatalf("quarantine copy = (%q, %v), want stuck-temp-bytes", got, err)
+	}
+
+	// Report must be written and contain both the quarantine entry and the removal failure.
+	reportBytes, err := os.ReadFile(filepath.Join(home, "migrations", "v2-report.json"))
+	if err != nil {
+		t.Fatalf("v2-report.json not written: %v", err)
+	}
+	var report MigrationReport
+	if err := json.Unmarshal(reportBytes, &report); err != nil {
+		t.Fatal(err)
+	}
+	var sawQuarantine, sawRemovalErr bool
+	for _, e := range report.Errors {
+		if e.ArtifactID == artID && e.Path == "locked/.studio-tmp-999" {
+			if e.QuarantinedTo != "" && e.Reason == "v1 temporary file" {
+				sawQuarantine = true
+			}
+			if e.QuarantinedTo == "" && strings.Contains(e.Reason, "remove quarantined original") {
+				sawRemovalErr = true
+			}
+		}
+	}
+	if !sawQuarantine || !sawRemovalErr {
+		t.Fatalf("report.Errors missing expected entries (quarantine=%v removal=%v): %+v", sawQuarantine, sawRemovalErr, report.Errors)
+	}
+}
+
+func TestMigrateV1ToV2PostCommitMaterializeFailureWritesReport(t *testing.T) {
+	home := t.TempDir()
+	extID := "legacy-ext-blocked-workdir"
+	extRoot := filepath.Join(t.TempDir(), "external-src")
+	writeLegacyFile(t, extRoot, "index.html", []byte("<h1>external</h1>"))
+
+	// Block post-commit materialization by placing a regular file where <home>/artifacts/<extID> must be created.
+	if err := os.MkdirAll(filepath.Join(home, "artifacts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "artifacts", extID), []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	createLegacyV1DB(t, home, 1, []struct{ id, typ, title, root string }{
+		{extID, "page", "Blocked External Materialize", extRoot},
+	})
+
+	s, err := New(home)
+	if err != nil {
+		t.Fatalf("migration must not fail after commit when post-commit materialization fails: %v", err)
+	}
+	defer s.Close()
+
+	art, err := s.Get(extID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if art.CurrentVersion != 1 || art.MaterializedVersion != 0 {
+		t.Fatalf("artifact versions = (current=%d, materialized=%d), want (1, 0)", art.CurrentVersion, art.MaterializedVersion)
+	}
+
+	reportBytes, err := os.ReadFile(filepath.Join(home, "migrations", "v2-report.json"))
+	if err != nil {
+		t.Fatalf("v2-report.json not written: %v", err)
+	}
+	var report MigrationReport
+	if err := json.Unmarshal(reportBytes, &report); err != nil {
+		t.Fatal(err)
+	}
+	var sawMatErr bool
+	for _, e := range report.Errors {
+		if e.ArtifactID == extID && strings.Contains(e.Reason, "materialize artifact") {
+			sawMatErr = true
+		}
+	}
+	if !sawMatErr {
+		t.Fatalf("report.Errors missing materialization failure: %+v", report.Errors)
 	}
 }

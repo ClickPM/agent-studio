@@ -3,9 +3,12 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -18,9 +21,10 @@ import (
 // MigrationError describes one skipped or problematic path encountered during
 // automatic v1 → v2 migration.
 type MigrationError struct {
-	ArtifactID string `json:"artifactId,omitempty"`
-	Path       string `json:"path"`
-	Reason     string `json:"reason"`
+	ArtifactID    string `json:"artifactId,omitempty"`
+	Path          string `json:"path"`
+	Reason        string `json:"reason"`
+	QuarantinedTo string `json:"quarantinedTo,omitempty"`
 }
 
 // MigrationReport is persisted to <home>/migrations/v2-report.json after an
@@ -258,7 +262,52 @@ type migrationCandidate struct {
 	diskPath string
 }
 
-func filterMigratedCandidates(artifactID string, candidates []migrationCandidate) (kept []migrationCandidate, errs []MigrationError) {
+type quarantineCandidate struct {
+	relPath       string
+	diskPath      string
+	reason        string
+	quarantinedTo string
+}
+
+type postCommitCleanup struct {
+	artifactID string
+	rootDir    string
+	items      []quarantineCandidate
+}
+
+var v1TempFilePrefixes = []string{
+	".studio-write-",
+	".studio-mcp-",
+	".studio-tmp-",
+	".studio-stage-",
+	".studio-frame-",
+}
+
+func isV1TempFile(relSlash string) bool {
+	base := path.Base(relSlash)
+	for _, prefix := range v1TempFilePrefixes {
+		if strings.HasPrefix(base, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyMigratedPath(relSlash string) string {
+	if isV1TempFile(relSlash) {
+		return "v1 temporary file"
+	}
+	if err := ValidatePath(relSlash); err != nil {
+		var unsafe *UnsafePathError
+		if errors.As(err, &unsafe) && unsafe.Reason != "" {
+			return unsafe.Reason
+		}
+		return err.Error()
+	}
+	return ""
+}
+
+func filterMigratedCandidateItems(candidates []migrationCandidate) (kept []migrationCandidate, dropped []quarantineCandidate) {
 	sorted := make([]migrationCandidate, len(candidates))
 	copy(sorted, candidates)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].relPath < sorted[j].relPath })
@@ -273,18 +322,18 @@ func filterMigratedCandidates(artifactID string, candidates []migrationCandidate
 	for _, c := range sorted {
 		key := PathCollisionKey(c.relPath)
 		if existing, exists := keptFiles[key]; exists {
-			errs = append(errs, MigrationError{
-				ArtifactID: artifactID,
-				Path:       c.relPath,
-				Reason:     fmt.Sprintf("collides with %s", existing),
+			dropped = append(dropped, quarantineCandidate{
+				relPath:  c.relPath,
+				diskPath: c.diskPath,
+				reason:   fmt.Sprintf("collides with %s", existing),
 			})
 			continue
 		}
 		if owner, isDir := keptDirs[key]; isDir {
-			errs = append(errs, MigrationError{
-				ArtifactID: artifactID,
-				Path:       c.relPath,
-				Reason:     fmt.Sprintf("collides with %s", owner.fullPath),
+			dropped = append(dropped, quarantineCandidate{
+				relPath:  c.relPath,
+				diskPath: c.diskPath,
+				reason:   fmt.Sprintf("collides with %s", owner.fullPath),
 			})
 			continue
 		}
@@ -314,10 +363,10 @@ func filterMigratedCandidates(artifactID string, candidates []migrationCandidate
 			idx += 1 + next
 		}
 		if ancestorConflict != "" {
-			errs = append(errs, MigrationError{
-				ArtifactID: artifactID,
-				Path:       c.relPath,
-				Reason:     fmt.Sprintf("collides with %s", ancestorConflict),
+			dropped = append(dropped, quarantineCandidate{
+				relPath:  c.relPath,
+				diskPath: c.diskPath,
+				reason:   fmt.Sprintf("collides with %s", ancestorConflict),
 			})
 			continue
 		}
@@ -330,7 +379,131 @@ func filterMigratedCandidates(artifactID string, candidates []migrationCandidate
 		}
 		kept = append(kept, c)
 	}
-	return kept, errs
+	return kept, dropped
+}
+
+func partitionAndQuarantineCandidates(
+	homeDir string,
+	artifactID string,
+	regularFiles []migrationCandidate,
+) (kept []migrationCandidate, quarantined []quarantineCandidate, errs []MigrationError, err error) {
+	validCandidates := make([]migrationCandidate, 0, len(regularFiles))
+	var toQuarantine []quarantineCandidate
+	for _, c := range regularFiles {
+		if reason := classifyMigratedPath(c.relPath); reason != "" {
+			toQuarantine = append(toQuarantine, quarantineCandidate{
+				relPath:  c.relPath,
+				diskPath: c.diskPath,
+				reason:   reason,
+			})
+			continue
+		}
+		validCandidates = append(validCandidates, c)
+	}
+
+	kept, dropped := filterMigratedCandidateItems(validCandidates)
+	toQuarantine = append(toQuarantine, dropped...)
+	if len(toQuarantine) == 0 {
+		return kept, nil, nil, nil
+	}
+
+	sort.Slice(toQuarantine, func(i, j int) bool { return toQuarantine[i].relPath < toQuarantine[j].relPath })
+	errs = make([]MigrationError, 0, len(toQuarantine))
+	for i := range toQuarantine {
+		dest, qErr := quarantineFile(homeDir, artifactID, toQuarantine[i].relPath, toQuarantine[i].diskPath)
+		if qErr != nil {
+			return nil, nil, nil, qErr
+		}
+		toQuarantine[i].quarantinedTo = dest
+		errs = append(errs, MigrationError{
+			ArtifactID:    artifactID,
+			Path:          toQuarantine[i].relPath,
+			Reason:        toQuarantine[i].reason,
+			QuarantinedTo: dest,
+		})
+	}
+	return kept, toQuarantine, errs, nil
+}
+
+func quarantineFile(homeDir, artifactID, relSlash, diskPath string) (string, error) {
+	if relSlash == "" {
+		return "", fmt.Errorf("store: quarantine empty path for artifact %s", artifactID)
+	}
+	absHome := homeDir
+	if !filepath.IsAbs(absHome) {
+		var err error
+		absHome, err = filepath.Abs(homeDir)
+		if err != nil {
+			return "", fmt.Errorf("store: resolve quarantine home %q: %w", homeDir, err)
+		}
+	}
+	baseDir := filepath.Join(absHome, "migrations", "v2-quarantine", artifactID)
+	dest := filepath.Join(baseDir, filepath.FromSlash(relSlash))
+	relCheck, err := filepath.Rel(baseDir, dest)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("store: quarantine path %q escapes quarantine directory", relSlash)
+	}
+	if err := copyFileAtomic(diskPath, dest); err != nil {
+		return "", fmt.Errorf("store: quarantine %s/%s: %w", artifactID, relSlash, err)
+	}
+	return dest, nil
+}
+
+func copyFileAtomic(srcPath, destPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	destDir := filepath.Dir(destPath)
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(destDir, ".studio-quarantine-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	closed := false
+	committed := false
+	defer func() {
+		if !closed {
+			_ = tmp.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o644); err != nil {
+		return err
+	}
+	if _, err := io.Copy(tmp, src); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	closed = true
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func pruneEmptyParents(root, dir string) {
+	cleanRoot := filepath.Clean(root)
+	cur := filepath.Clean(dir)
+	for cur != cleanRoot && strings.HasPrefix(cur, cleanRoot+string(filepath.Separator)) {
+		if err := os.Remove(cur); err != nil {
+			return
+		}
+		cur = filepath.Dir(cur)
+	}
 }
 
 func (s *Store) migrateV1ToV2(beforeCommit func(*sql.Tx) error) (retErr error) {
@@ -394,6 +567,7 @@ func (s *Store) migrateV1ToV2(beforeCommit func(*sql.Tx) error) (retErr error) {
 	}
 	migratedFiles := make(map[string][]migratedFile, len(legacyArtifacts))
 	zeroCopy := make(map[string]bool, len(legacyArtifacts))
+	var needsCleanup []postCommitCleanup
 	var needsMaterialize []string
 
 	for _, a := range legacyArtifacts {
@@ -409,7 +583,7 @@ func (s *Store) migrateV1ToV2(beforeCommit func(*sql.Tx) error) (retErr error) {
 			return fmt.Errorf("store: migrate stat artifact %s root %q: %w", a.ID, a.RootDir, statErr)
 		}
 
-		var candidates []migrationCandidate
+		var regularFiles []migrationCandidate
 		walkErr := filepath.WalkDir(a.RootDir, func(current string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -437,16 +611,18 @@ func (s *Store) migrateV1ToV2(beforeCommit func(*sql.Tx) error) (retErr error) {
 				})
 				return nil
 			}
-			candidates = append(candidates, migrationCandidate{relPath: relSlash, diskPath: current})
+			regularFiles = append(regularFiles, migrationCandidate{relPath: relSlash, diskPath: current})
 			return nil
 		})
 		if walkErr != nil {
 			return fmt.Errorf("store: migrate walk artifact %s: %w", a.ID, walkErr)
 		}
 
-		keptCandidates, collisionErrs := filterMigratedCandidates(a.ID, candidates)
-		report.Errors = append(report.Errors, collisionErrs...)
-		skippedCollision := len(collisionErrs) > 0
+		keptCandidates, quarantinedItems, quarantineErrs, qErr := partitionAndQuarantineCandidates(s.homeDir, a.ID, regularFiles)
+		if qErr != nil {
+			return qErr
+		}
+		report.Errors = append(report.Errors, quarantineErrs...)
 
 		files := make([]migratedFile, 0, len(keptCandidates))
 		for _, c := range keptCandidates {
@@ -469,8 +645,14 @@ func (s *Store) migrateV1ToV2(beforeCommit func(*sql.Tx) error) (retErr error) {
 		migratedFiles[a.ID] = files
 
 		if sameCanonicalPath(a.RootDir, expectedWorkDir) {
-			if !skippedCollision {
+			if len(quarantinedItems) == 0 {
 				zeroCopy[a.ID] = true
+			} else {
+				needsCleanup = append(needsCleanup, postCommitCleanup{
+					artifactID: a.ID,
+					rootDir:    a.RootDir,
+					items:      quarantinedItems,
+				})
 			}
 		} else {
 			needsMaterialize = append(needsMaterialize, a.ID)
@@ -739,15 +921,50 @@ CREATE TABLE version_files (
 	}
 	tx = nil
 
-	// 3. Post-commit materialization for artifacts whose legacy root was missing
-	// or outside <home>/artifacts/<id>. The original directory is untouched.
+	// 3. Post-commit work-tree cleanup and materialization. Failures here never
+	// abort or skip the migration report: they are recorded in report.Errors and
+	// leave the affected artifact at materialized_version = 0 for RepairAll.
+	for _, plan := range needsCleanup {
+		allRemoved := true
+		for _, item := range plan.items {
+			if err := os.Remove(item.diskPath); err != nil && !os.IsNotExist(err) {
+				allRemoved = false
+				report.Errors = append(report.Errors, MigrationError{
+					ArtifactID: plan.artifactID,
+					Path:       item.relPath,
+					Reason:     fmt.Sprintf("remove quarantined original: %v", err),
+				})
+				continue
+			}
+			pruneEmptyParents(plan.rootDir, filepath.Dir(item.diskPath))
+		}
+		if allRemoved {
+			if _, err := s.db.Exec(`UPDATE artifacts SET materialized_version = 1 WHERE id = ?`, plan.artifactID); err != nil {
+				report.Errors = append(report.Errors, MigrationError{
+					ArtifactID: plan.artifactID,
+					Path:       "",
+					Reason:     fmt.Sprintf("mark materialized_version=1: %v", err),
+				})
+			}
+		}
+	}
+
 	for _, id := range needsMaterialize {
 		workDir := s.ArtifactWorkDir(id)
 		if err := materializeMigratedArtifact(workDir, blobs, migratedFiles[id]); err != nil {
-			return fmt.Errorf("store: migrate materialize artifact %s: %w", id, err)
+			report.Errors = append(report.Errors, MigrationError{
+				ArtifactID: id,
+				Path:       "",
+				Reason:     fmt.Sprintf("materialize artifact: %v", err),
+			})
+			continue
 		}
 		if _, err := s.db.Exec(`UPDATE artifacts SET materialized_version = 1 WHERE id = ?`, id); err != nil {
-			return fmt.Errorf("store: migrate mark materialized %s: %w", id, err)
+			report.Errors = append(report.Errors, MigrationError{
+				ArtifactID: id,
+				Path:       "",
+				Reason:     fmt.Sprintf("mark materialized_version=1: %v", err),
+			})
 		}
 	}
 

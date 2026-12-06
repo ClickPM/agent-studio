@@ -3,18 +3,23 @@ package versioning_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/agent-studio/studio/internal/blobstore"
 	"github.com/agent-studio/studio/internal/store"
 	"github.com/agent-studio/studio/internal/types"
 	"github.com/agent-studio/studio/internal/versioning"
+	_ "modernc.org/sqlite"
 )
 
 var testPrincipal = versioning.Principal{
@@ -661,5 +666,252 @@ func TestCommitSucceedsWhenMaterializationFails(t *testing.T) {
 	}
 	if repaired.MaterializedVersion != 2 {
 		t.Fatalf("repaired MaterializedVersion = %d, want 2", repaired.MaterializedVersion)
+	}
+}
+
+const legacyV1MigrationSchema = `
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    root_dir TEXT NOT NULL,
+    design_system_id TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    agent_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS comments (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    parent_id TEXT REFERENCES comments(id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    anchor_json TEXT,
+    session_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+`
+
+func seedLegacyV1Home(t *testing.T, artID, artType string, files map[string][]byte) (home, artRoot string) {
+	t.Helper()
+	home = t.TempDir()
+	artRoot = filepath.Join(home, "artifacts", artID)
+	for rel, content := range files {
+		full := filepath.Join(artRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacyDB, err := sql.Open("sqlite", filepath.Join(home, "studio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacyDB.Close()
+	if _, err := legacyDB.Exec(legacyV1MigrationSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacyDB.Exec(`PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := legacyDB.Exec(
+		`INSERT INTO artifacts (id, type, title, root_dir, design_system_id, session_id, agent_name, created_at, updated_at)
+		 VALUES (?, ?, 'Legacy Migrated', ?, '', 'sess-v1', 'claude', ?, ?)`,
+		artID, artType, artRoot, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	return home, artRoot
+}
+
+func walkWorkTreeFiles(t *testing.T, root string) map[string][]byte {
+	t.Helper()
+	got := make(map[string][]byte)
+	err := filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if current == root || entry.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, current)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(current)
+		if err != nil {
+			return err
+		}
+		got[filepath.ToSlash(rel)] = data
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk work tree %s: %v", root, err)
+	}
+	return got
+}
+
+func TestMigratedRemovalFailureRepairedByRepairAll(t *testing.T) {
+	artID := "legacy-repair-after-remove-fail"
+	home, artRoot := seedLegacyV1Home(t, artID, "design", map[string][]byte{
+		"project/home.dc.html":          []byte("<main>v1</main>"),
+		"project/locked/keep.txt":       []byte("keep-me"),
+		"project/locked/.studio-tmp-42": []byte("leftover-bytes"),
+	})
+
+	lockedDir := filepath.Join(artRoot, "project", "locked")
+	if err := os.Chmod(lockedDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
+
+	s, err := store.New(home)
+	if err != nil {
+		t.Fatalf("migration failed on post-commit removal error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	art, err := s.Get(artID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if art.CurrentVersion != 1 || art.MaterializedVersion != 0 {
+		t.Fatalf("versions after removal failure = (current=%d, materialized=%d), want (1, 0)", art.CurrentVersion, art.MaterializedVersion)
+	}
+	qPath := filepath.Join(home, "migrations", "v2-quarantine", artID, "project", "locked", ".studio-tmp-42")
+	if got, err := os.ReadFile(qPath); err != nil || !bytes.Equal(got, []byte("leftover-bytes")) {
+		t.Fatalf("quarantine copy = (%q, %v), want leftover-bytes", got, err)
+	}
+	reportBytes, err := os.ReadFile(filepath.Join(home, "migrations", "v2-report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report store.MigrationReport
+	if err := json.Unmarshal(reportBytes, &report); err != nil {
+		t.Fatal(err)
+	}
+	var sawRemovalFailure bool
+	for _, e := range report.Errors {
+		if e.ArtifactID == artID && e.Path == "project/locked/.studio-tmp-42" && strings.Contains(e.Reason, "remove quarantined original") {
+			sawRemovalFailure = true
+		}
+	}
+	if !sawRemovalFailure {
+		t.Fatalf("report.Errors missing removal failure: %+v", report.Errors)
+	}
+
+	// Restore permissions and run startup RepairAll: work tree must match manifest cleanly.
+	if err := os.Chmod(lockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bs, err := blobstore.New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := versioning.New(versioning.Config{Store: s, Blobs: bs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RepairAll(context.Background()); err != nil {
+		t.Fatalf("RepairAll failed: %v", err)
+	}
+
+	repaired, err := s.Get(artID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repaired.MaterializedVersion != 1 {
+		t.Fatalf("repaired materialized_version = %d, want 1", repaired.MaterializedVersion)
+	}
+	workFiles := walkWorkTreeFiles(t, artRoot)
+	if len(workFiles) != 2 || !bytes.Equal(workFiles["project/home.dc.html"], []byte("<main>v1</main>")) || !bytes.Equal(workFiles["project/locked/keep.txt"], []byte("keep-me")) {
+		t.Fatalf("work tree after RepairAll = %v, want exact v1 manifest", workFiles)
+	}
+	if got, err := os.ReadFile(qPath); err != nil || !bytes.Equal(got, []byte("leftover-bytes")) {
+		t.Fatalf("quarantine copy damaged after RepairAll: (%q, %v)", got, err)
+	}
+}
+
+func TestMigratedHomeWithLeftoversCommitAndRollback(t *testing.T) {
+	artID := "legacy-rollback-after-quarantine"
+	home, artRoot := seedLegacyV1Home(t, artID, "design", map[string][]byte{
+		"project/home.dc.html":    []byte("<main>v1</main>"),
+		"project/notes.txt":       []byte("initial-notes"),
+		".studio-write-123":       []byte("top-leftover"),
+		"project/.studio-tmp-456": []byte("nested-leftover"),
+		"project/odd:name.txt":    []byte("colon-invalid"),
+		".studio-x":               []byte("reserved-prefix"),
+	})
+
+	s, err := store.New(home)
+	if err != nil {
+		t.Fatalf("migration failed: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	bs, err := blobstore.New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := versioning.New(versioning.Config{Store: s, Blobs: bs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// Commit v2 on the migrated artifact.
+	base1 := 1
+	v2, err := svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID:  artID,
+		BaseVersion: &base1,
+		Kind:        "file",
+		Principal:   testPrincipal,
+		Changes: []versioning.Change{
+			{Path: "project/home.dc.html", Content: []byte("<main>v2</main>")},
+			{Path: "project/added.txt", Content: []byte("added-in-v2")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Commit v2 failed: %v", err)
+	}
+	if v2.Version.Number != 2 {
+		t.Fatalf("v2 version = %d, want 2", v2.Version.Number)
+	}
+
+	// Rollback to migrated v1 must succeed because invalid/temp paths were quarantined, not imported.
+	base2 := 2
+	v3, err := svc.Rollback(ctx, artID, 1, &base2, testPrincipal, "rollback to migrated v1")
+	if err != nil {
+		t.Fatalf("Rollback to migrated v1 failed: %v", err)
+	}
+	if v3.Version.Number != 3 || v3.Version.Kind != "rollback" || v3.Version.RestoredFrom == nil || *v3.Version.RestoredFrom != 1 {
+		t.Fatalf("unexpected rollback version: %+v", v3.Version)
+	}
+
+	m1, err := svc.Manifest(ctx, artID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m3, err := svc.Manifest(ctx, artID, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m1) != len(m3) || len(m1) != 2 {
+		t.Fatalf("manifest lengths v1=%d v3=%d, want 2 (%+v vs %+v)", len(m1), len(m3), m1, m3)
+	}
+	for i := range m1 {
+		if m1[i] != m3[i] {
+			t.Fatalf("v3 manifest[%d]=%+v != v1 manifest[%d]=%+v", i, m3[i], i, m1[i])
+		}
+	}
+
+	workFiles := walkWorkTreeFiles(t, artRoot)
+	if len(workFiles) != 2 || !bytes.Equal(workFiles["project/home.dc.html"], []byte("<main>v1</main>")) || !bytes.Equal(workFiles["project/notes.txt"], []byte("initial-notes")) {
+		t.Fatalf("work tree after rollback = %v, want exact v1 files", workFiles)
 	}
 }
