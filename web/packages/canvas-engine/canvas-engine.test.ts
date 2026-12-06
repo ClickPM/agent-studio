@@ -1,0 +1,199 @@
+import { getStroke } from 'perfect-freehand';
+import { describe, expect, it, vi } from 'vitest';
+import { CanvasController } from './controller';
+import { getArrowGeometry, getArrowheadTriangle, getVectorBounds } from './geometry';
+import { computeArtboardLOD } from './lod';
+import { computeSnap } from './snap';
+import { SpatialIndex } from './spatial';
+import type { ArrowNode, ArtboardNode, Rect } from './types';
+
+interface Item {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  zIndex?: number;
+}
+
+const item = (id: string, x: number, y: number, width = 10, height = 10, zIndex?: number): Item => ({
+  id,
+  x,
+  y,
+  width,
+  height,
+  zIndex,
+});
+
+describe('SpatialIndex', () => {
+  it('culls objects outside the viewport', () => {
+    const index = new SpatialIndex<Item>([
+      item('a', 0, 0),
+      item('b', 100, 100),
+      item('c', -20, -20),
+    ]);
+    expect(index.queryViewport({ x: -5, y: -5, width: 20, height: 20 }).map((entry) => entry.id)).toEqual(['a']);
+    expect(index.queryViewport({ minX: 95, minY: 95, maxX: 110, maxY: 110 }).map((entry) => entry.id)).toEqual(['b']);
+  });
+
+  it('hit-tests the topmost object and supports marquee containment', () => {
+    const index = new SpatialIndex<Item>([
+      item('bottom', 0, 0, 100, 100, 0),
+      item('top', 10, 10, 20, 20, 5),
+      item('outside', 200, 200),
+    ]);
+    expect(index.hitTest({ x: 15, y: 15 })?.id).toBe('top');
+    expect(index.hitTest({ x: 50, y: 50 })?.id).toBe('bottom');
+    expect(index.hitTest({ x: 150, y: 150 })).toBeNull();
+    expect(index.queryMarquee({ x: 5, y: 5, width: 30, height: 30 }, 'contains').map((entry) => entry.id)).toEqual(['top']);
+  });
+});
+
+describe('computeSnap', () => {
+  it('returns world deltas and edge guides for both axes', () => {
+    const moving = { x: 96, y: 74, width: 20, height: 20 };
+    const staticRect = { x: 100, y: 50, width: 100, height: 20 };
+    const snap = computeSnap(moving, [staticRect], 6);
+    expect(snap.dx).toBeCloseTo(4);
+    expect(snap.dy).toBeCloseTo(-4);
+    expect(snap.guides.map((guide) => guide.axis).sort()).toEqual(['x', 'y']);
+  });
+
+  it('snaps centers and ignores targets beyond the threshold', () => {
+    const snap = computeSnap(
+      { x: 38, y: 40, width: 20, height: 20 },
+      [{ x: 28, y: 100, width: 40, height: 100 }],
+      3,
+    );
+    expect(snap.dx).toBeCloseTo(0);
+    expect(snap.dy).toBe(0);
+    expect(snap.guides).toHaveLength(1);
+    expect(snap.guides[0].kind).toBe('center');
+  });
+});
+
+describe('computeArtboardLOD', () => {
+  const artboards: ArtboardNode[] = [
+    { id: 'a', kind: 'artboard', title: 'A', file: 'a.dc.html', x: 0, y: 0, width: 200, height: 100 },
+    { id: 'b', kind: 'artboard', title: 'B', file: 'b.dc.html', x: 300, y: 0, width: 200, height: 100 },
+    { id: 'c', kind: 'artboard', title: 'C', file: 'c.dc.html', x: 1000, y: 0, width: 200, height: 100 },
+  ];
+  const viewport = { x: -50, y: -50, width: 700, height: 300 };
+
+  it('mounts visible artboards within the active budget', () => {
+    const lod = computeArtboardLOD(artboards, viewport, 0.8, ['b'], 1);
+    expect(lod.active.map((artboard) => artboard.id)).toEqual(['b']);
+    expect(lod.dormant.map((artboard) => artboard.id)).toEqual(['a', 'c']);
+  });
+
+  it('keeps every artboard dormant below the live zoom threshold', () => {
+    const lod = computeArtboardLOD(artboards, viewport, 0.34, ['a'], 3);
+    expect(lod.active).toEqual([]);
+    expect(lod.dormant).toHaveLength(3);
+  });
+
+  it('never mounts offscreen artboards', () => {
+    const lod = computeArtboardLOD(artboards, viewport, 1, ['c'], 3);
+    expect(lod.active.map((artboard) => artboard.id)).toEqual(['a', 'b']);
+  });
+});
+
+describe('CanvasController fallback', () => {
+  it('initializes a safe Canvas 2D host when WebGL is unavailable', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const controller = new CanvasController(host);
+    try {
+      await controller.init();
+      expect(host.querySelector('canvas')).toBeInstanceOf(HTMLCanvasElement);
+      controller.setCamera({ x: 10, y: 20, zoom: 2 });
+      expect(controller.getCamera()).toEqual({ x: 10, y: 20, zoom: 2 });
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+});
+
+describe('vector geometry', () => {
+  it('generates a finite perfect-freehand polygon', () => {
+    const outline = getStroke(
+      [
+        [0, 0, 0.2],
+        [10, 5, 0.5],
+        [20, 0, 0.8],
+        [30, 10, 0.4],
+      ],
+      { size: 12, thinning: 0.5, smoothing: 0.5, streamline: 0.5 },
+    );
+    expect(outline.length).toBeGreaterThan(6);
+    expect(outline.flat().every(Number.isFinite)).toBe(true);
+  });
+
+  it('resolves anchored arrow endpoints to target boundaries', () => {
+    const arrow: ArrowNode = {
+      id: 'arrow',
+      kind: 'arrow',
+      x: -50,
+      y: 50,
+      width: 400,
+      height: 0,
+      points: [
+        { x: -50, y: 50 },
+        { x: 350, y: 50 },
+      ],
+      startTargetId: 'a',
+      endTargetId: 'b',
+      stroke: '#111827',
+      strokeWidth: 2,
+    };
+    const targets = new Map<string, Rect>([
+      ['a', { x: 0, y: 0, width: 100, height: 100 }],
+      ['b', { x: 200, y: 0, width: 100, height: 100 }],
+    ]);
+    const geometry = getArrowGeometry(arrow, (id) => targets.get(id));
+    expect(geometry.start).toEqual({ x: 100, y: 50 });
+    expect(geometry.end).toEqual({ x: 200, y: 50 });
+  });
+
+  it('routes orthogonal connectors and builds arrowhead triangles', () => {
+    const arrow: ArrowNode = {
+      id: 'arrow',
+      kind: 'arrow',
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 50,
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 50 },
+      ],
+      routing: 'orthogonal',
+      strokeWidth: 2,
+    };
+    expect(getArrowGeometry(arrow).points).toHaveLength(4);
+    const triangle = getArrowheadTriangle({ x: 0, y: 0 }, { x: 100, y: 0 }, 12);
+    expect(triangle[1]).toEqual({ x: 100, y: 0 });
+    expect(triangle[0].x).toBeLessThan(100);
+    expect(triangle[2].x).toBeLessThan(100);
+  });
+
+  it('computes freehand bounds from all sampled points', () => {
+    const bounds = getVectorBounds({
+      id: 'stroke',
+      kind: 'freehand',
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      size: 10,
+      points: [
+        [10, 20, 0.5],
+        [30, 40, 0.5],
+      ],
+    });
+    expect(bounds).toEqual({ x: 5, y: 15, width: 30, height: 30 });
+  });
+});
