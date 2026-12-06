@@ -94,3 +94,26 @@ func containsString(values []any, want string) bool {
 	}
 	return false
 }
+
+func TestDaemonCheckDiagnosticsUseRelativePaths(t *testing.T) {
+	a := newTestAPI(t)
+	design := a.create("design", "Relative Diag Check", "")
+	badHTML := `<!doctype html><html><head><script src="./support.js"></script></head><body><x-dc><h1>{{ 1 + 1 }}</h1></x-dc></body></html>`
+	a.request(http.MethodPut, "/api/artifacts/"+design.ID+"/file?path=project/home.dc.html", map[string]any{"content": badHTML}, http.StatusOK)
+
+	checked := a.request(http.MethodPost, "/api/artifacts/"+design.ID+"/check", map[string]any{}, http.StatusOK)
+	if checked["passed"] != false {
+		t.Fatalf("expected conformance check to fail for invalid dc expression: %#v", checked)
+	}
+	diags, ok := checked["diagnostics"].([]any)
+	if !ok || len(diags) == 0 {
+		t.Fatalf("expected non-empty diagnostics: %#v", checked)
+	}
+	for _, item := range diags {
+		diag := item.(map[string]any)
+		file, _ := diag["file"].(string)
+		if filepath.IsAbs(file) || strings.Contains(file, design.RootDir) {
+			t.Fatalf("diagnostic leaked absolute server path: %q (root=%q)", file, design.RootDir)
+		}
+	}
+}

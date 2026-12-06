@@ -177,12 +177,12 @@ SKILL_BYTES=0
 if [ -f skills/studio/SKILL.md ]; then
   SKILL_BYTES=$(wc -c < skills/studio/SKILL.md)
 fi
-if [ "$AGENTS_BYTES" -gt 2500 ]; then
-  echo "FAIL: AGENTS.md exceeds 2500 bytes ($AGENTS_BYTES bytes). Convert rules to tests/linters!"
+if [ "$AGENTS_BYTES" -gt 800 ]; then
+  echo "FAIL: AGENTS.md exceeds 800 bytes ($AGENTS_BYTES bytes). Convert rules to tests/linters!"
   exit 1
 fi
-if [ "$SKILL_BYTES" -gt 2500 ]; then
-  echo "FAIL: skills/studio/SKILL.md exceeds 2500 bytes ($SKILL_BYTES bytes). Keep the skill schema-driven and lean."
+if [ "$SKILL_BYTES" -gt 600 ]; then
+  echo "FAIL: skills/studio/SKILL.md exceeds 600 bytes ($SKILL_BYTES bytes). Keep the skill schema-driven and lean."
   exit 1
 fi
 
