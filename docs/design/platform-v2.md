@@ -331,6 +331,8 @@ DSStatus    = { designSystemId, installedVersion, latestVersion, outdated: boole
 Presented   = { mode: 'navigated'|'opened_browser'|'already_visible'|'none'; clientCount: number; viewUrl: string; loginUrl?: string; hint?: string }
 ```
 
+补充约定：`nextBefore` = 本页最小版本号（作为下一页 `before` 传入）；`nextCursor` 为不透明字符串，最后一页为 `null`；项目 slug 重复 → 409 `conflict`；`FileInput` 同时给 `content` 与 `blob` → 400；对非 UTF-8 文件做 edit → 422 `not_text`；限额由 `serve --max-blob-bytes`、`--max-request-bytes` 配置。
+
 错误码：`unauthorized`(401)、`forbidden`/`origin_forbidden`(403)、`not_found`(404)、`version_conflict`(409，`details:{currentVersion}`)、`base_version_required`(428)、`unsafe_path`/`invalid_request`(400)、`edit_no_match`/`path_not_found`/`blob_missing`(422)、`too_large`(413)、`misdirected_request`(421)。
 
 ## 8. 实时可见：WebSocket 与 presenter（需求 4）
