@@ -1,0 +1,273 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-studio/studio/internal/daemon"
+)
+
+func executeCLI(t *testing.T, home, addr string, args ...string) (string, error) {
+	t.Helper()
+	command := newRootCommand()
+	arguments := []string{"--home", home, "--addr", addr}
+	arguments = append(arguments, args...)
+	command.SetArgs(arguments)
+	var output bytes.Buffer
+	command.SetOut(&output)
+	command.SetErr(&output)
+	err := command.ExecuteContext(context.Background())
+	return output.String(), err
+}
+
+func startCLITestDaemon(t *testing.T, home string) (string, context.CancelFunc) {
+	t.Helper()
+	server, err := daemon.New(daemon.Config{HomeDir: home, Addr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Start(ctx) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for server.Addr() == "127.0.0.1:0" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if server.Addr() == "127.0.0.1:0" {
+		cancel()
+		t.Fatal("daemon did not start")
+	}
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Error("daemon did not stop")
+		}
+	})
+	return server.Addr(), cancel
+}
+
+func TestCLITypesCreateListCheckDataCommentsExportAndSkill(t *testing.T) {
+	home := t.TempDir()
+	addr, _ := startCLITestDaemon(t, home)
+
+	output, err := executeCLI(t, home, addr, "types", "list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var typeList struct {
+		Types []struct {
+			ID string `json:"id"`
+		} `json:"types"`
+	}
+	if err := json.Unmarshal([]byte(output), &typeList); err != nil {
+		t.Fatalf("types list JSON: %v\n%s", err, output)
+	}
+	if len(typeList.Types) != 9 {
+		t.Fatalf("got %d types, want 9", len(typeList.Types))
+	}
+
+	output, err = executeCLI(t, home, addr, "create", "design-system", "--title", "CLI Design System", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Artifact struct {
+			ID      string `json:"id"`
+			RootDir string `json:"rootDir"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal([]byte(output), &created); err != nil {
+		t.Fatalf("create JSON: %v\n%s", err, output)
+	}
+	if created.Artifact.ID == "" {
+		t.Fatalf("create returned no artifact: %s", output)
+	}
+	for _, file := range []string{"tokens.css", "DESIGN.md"} {
+		if _, err := os.Stat(filepath.Join(created.Artifact.RootDir, "project", file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	output, err = executeCLI(t, home, addr, "create", "whiteboard", "--title", "CLI Board", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(output), &created); err != nil {
+		t.Fatal(err)
+	}
+	boardID := created.Artifact.ID
+	output, err = executeCLI(t, home, addr, "list", "--type", "whiteboard", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Artifacts []struct {
+			ID string `json:"id"`
+		} `json:"artifacts"`
+	}
+	if err := json.Unmarshal([]byte(output), &listed); err != nil || len(listed.Artifacts) != 1 || listed.Artifacts[0].ID != boardID {
+		t.Fatalf("list JSON: %v\n%s", err, output)
+	}
+
+	output, err = executeCLI(t, home, addr, "check", created.Artifact.ID, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, `"passed": true`) {
+		t.Fatalf("check did not pass: %s", output)
+	}
+
+	items := `{"width":800,"height":600,"items":[{"id":"one","type":"rect","x":10,"y":20,"width":100,"height":50,"fill":"#155eef"}]}`
+	if output, err = executeCLI(t, home, addr, "data", "set", boardID, "db/board/items.json", items); err != nil {
+		t.Fatalf("data set: %v\n%s", err, output)
+	}
+	output, err = executeCLI(t, home, addr, "data", "get", boardID, "db/board/items.json")
+	if err != nil || !strings.Contains(output, `"one"`) {
+		t.Fatalf("data get: %v\n%s", err, output)
+	}
+	if _, err := executeCLI(t, home, addr, "data", "patch", boardID, "db/board/items.json", `{"width":900}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeCLI(t, home, addr, "data", "list", boardID, "db/board/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeCLI(t, home, addr, "data", "set", boardID, "db/board/temp.json", `{"ok":true}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeCLI(t, home, addr, "data", "delete", boardID, "db/board/temp.json"); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err = executeCLI(t, home, addr, "comments", "add", boardID, "--author", "reviewer", "--body", "CLI review", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commentResult struct {
+		Comment struct {
+			ID string `json:"id"`
+		} `json:"comment"`
+	}
+	if err := json.Unmarshal([]byte(output), &commentResult); err != nil || commentResult.Comment.ID == "" {
+		t.Fatalf("comment add: %v\n%s", err, output)
+	}
+	commentID := commentResult.Comment.ID
+	if _, err := executeCLI(t, home, addr, "comments", "reply", boardID, commentID, "--author", "agent", "--body", "CLI reply"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeCLI(t, home, addr, "comments", "resolve", boardID, commentID); err != nil {
+		t.Fatal(err)
+	}
+	output, err = executeCLI(t, home, addr, "comments", "list", boardID, "--include-resolved")
+	if err != nil || !strings.Contains(output, "CLI review") || !strings.Contains(output, "CLI reply") {
+		t.Fatalf("comments list: %v\n%s", err, output)
+	}
+
+	output, err = executeCLI(t, home, addr, "export", boardID, "--format", "svg", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(output), &exported); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exported.Path)
+	if err != nil || !bytes.Contains(data, []byte("<svg")) {
+		t.Fatalf("SVG export invalid: %v\n%s", err, data)
+	}
+
+	output, err = executeCLI(t, home, addr, "open", boardID, "--prefer-embedded", "--json")
+	if err != nil || !strings.Contains(output, `"opened_system_browser": false`) || !strings.Contains(output, "/a/"+boardID) {
+		t.Fatalf("open embedded: %v\n%s", err, output)
+	}
+
+	skillDir := t.TempDir()
+	output, err = executeCLI(t, home, addr, "skill", "install", "--target", "all", "--dir", skillDir, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var installed struct {
+		Installed []string `json:"installed"`
+	}
+	if err := json.Unmarshal([]byte(output), &installed); err != nil || len(installed.Installed) != 3 {
+		t.Fatalf("skill install: %v\n%s", err, output)
+	}
+	for _, path := range installed.Installed {
+		data, err := os.ReadFile(path)
+		if err != nil || !bytes.Contains(data, []byte("ArtifactComments")) {
+			t.Fatalf("installed skill incomplete: %v\n%s", err, data)
+		}
+	}
+
+	output, err = executeCLI(t, home, addr, "version")
+	if err != nil || strings.TrimSpace(output) != "studio "+version {
+		t.Fatalf("version: %v\n%s", err, output)
+	}
+}
+
+func TestCLITypesFromAndCheckFailure(t *testing.T) {
+	home := t.TempDir()
+	addr, _ := startCLITestDaemon(t, home)
+	source := filepath.Join(t.TempDir(), "claude.html")
+	if err := os.WriteFile(source, []byte(`<!doctype html><html><body><h1>Imported CLI Page</h1></body></html>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	output, err := executeCLI(t, home, addr, "types", "from", source, "--id", "cli-import", "--name", "CLI Import", "--json")
+	if err != nil || !strings.Contains(output, `"id": "cli-import"`) {
+		t.Fatalf("types from: %v\n%s", err, output)
+	}
+	output, err = executeCLI(t, home, addr, "create", "cli-import", "--title", "Imported", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Artifact struct {
+			ID      string `json:"id"`
+			RootDir string `json:"rootDir"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal([]byte(output), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Artifact.ID == "" {
+		t.Fatalf("custom type create failed: %s", output)
+	}
+	output, err = executeCLI(t, home, addr, "create", "page", "--title", "Broken Page", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(output), &created); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(created.Artifact.RootDir, ".artifact.json"), []byte(`{"capabilities":["not-allowed"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	output, err = executeCLI(t, home, addr, "check", created.Artifact.ID, "--json")
+	if err == nil || !strings.Contains(output, `"passed": false`) {
+		t.Fatalf("check should fail on error diagnostics: err=%v\n%s", err, output)
+	}
+	if !strings.Contains(err.Error(), "conformance failed") {
+		t.Fatalf("unexpected check error: %v", err)
+	}
+}
+
+func TestCLIHelpAndUnknownCommand(t *testing.T) {
+	output, err := executeCLI(t, t.TempDir(), "127.0.0.1:0", "--help")
+	if err != nil || !strings.Contains(output, "create") || !strings.Contains(output, "serve") {
+		t.Fatalf("help: %v\n%s", err, output)
+	}
+	_, err = executeCLI(t, t.TempDir(), "127.0.0.1:0", "does-not-exist")
+	if err == nil {
+		t.Fatal(fmt.Sprintf("unknown command unexpectedly succeeded"))
+	}
+}
