@@ -358,9 +358,9 @@ presenter 规则（触发：agent 的 create / publish / edit / rollback / data 
 - **stdio 薄客户端** `studio mcp [--server URL] [--token-file F] [--agent NAME] [--prefer-embedded]`：用 mcp-go client 连 `{server}/mcp`，工具列表与 schema 完全取自服务端；本地拦截三件事：`files[].local_path` / `studio_upload.local_path` → 流式 `POST /api/blobs` 后替换成 `blob`；`save_to` → 下载 `downloadUrl` 写本地；`presented.mode == none` → 本机打开 `loginUrl`。不带 `--server` 时连本地 daemon（读 `daemon.json`，未运行则以 `--idle-timeout 30m` 拉起）。该包禁止依赖 `internal/store`（测试强制）。
 - 删除：MCP 直开 `studio.db`、daemon 不可达时的本地兜底创建、`/api/artifacts/{id}/notify` 内部端点、返回 `rootDir`。
 
-### 9.2 工具命名（待用户拍板，见第 16 节）
+### 9.2 工具命名（已定：改名为 `studio_*`）
 
-建议改名为 `studio_*`（snake_case）。理由：Claude Code 内置工具同名 `Artifact`/`ArtifactData`/`ArtifactComments`，描述高度重叠但语义不同（claude.ai 发布 vs 本平台）；Claude Code 延迟加载工具时只按名字列出，`mcp__agent-studio__Artifact` 与内置 `Artifact` 易被混用；snake_case 满足各家函数名约束（`^[a-zA-Z0-9_-]{1,64}$`）。拆成按动作的多个小工具，使每个动作的参数都能在 schema 里严格类型化，并避免顶层 `oneOf`（部分客户端/模型不支持）。
+用户已确认改名为 `studio_*`（snake_case），旧名 `Artifact`/`ArtifactData`/`ArtifactComments` 不保留别名。理由：Claude Code 内置工具同名 `Artifact`/`ArtifactData`/`ArtifactComments`，描述高度重叠但语义不同（claude.ai 发布 vs 本平台）；Claude Code 延迟加载工具时只按名字列出，`mcp__agent-studio__Artifact` 与内置 `Artifact` 易被混用；snake_case 满足各家函数名约束（`^[a-zA-Z0-9_-]{1,64}$`）。拆成按动作的多个小工具，使每个动作的参数都能在 schema 里严格类型化，并避免顶层 `oneOf`（部分客户端/模型不支持）。
 
 ### 9.3 工具 schema
 
@@ -464,8 +464,7 @@ daemon 启动时自动执行（也可 `studio migrate` 手动），依据 `PRAGM
 | S8 | remote 模式完善 + Dockerfile + internal render listener + 空闲退出 + daemon 锁 + gc/stop | S6、S7 |
 | S9 | 端到端验收 + README 中英文更新 | 全部 |
 
-## 16. 待用户拍板
+## 16. 范围边界
 
-1. MCP 工具是否改名为 `studio_*`（本文按改名设计）。
-2. remote 模式部署目标机器、public/content 主机名与端口。
-3. 是否接入现有 MCP 网关（涉及其他仓库与服务器配置）。
+- MCP 工具命名已定为 `studio_*`（9.2）。
+- 实际部署到哪台服务器、主机名与证书、是否接入外部 MCP 网关，均不属于本项目迭代范围；本仓库只交付可部署的二进制、`serve --mode remote` 配置与 Dockerfile 及其文档。
