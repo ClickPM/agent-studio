@@ -15,7 +15,7 @@ import (
 func (s *Server) ArtifactComments(ctx context.Context, args map[string]any) (any, error) {
 	action := strings.ToLower(strings.TrimSpace(argString(args, "action")))
 	if action == "pending" {
-		sessionID := argString(args, "sessionId")
+		sessionID := argStringAny(args, "session_id", "sessionId")
 		if sessionID == "" {
 			return nil, fmt.Errorf("sessionId is required for pending")
 		}
@@ -41,31 +41,33 @@ func (s *Server) ArtifactComments(ctx context.Context, args map[string]any) (any
 		author = "user"
 	}
 	body := argString(args, "body")
+	parentID := argStringAny(args, "parent_id", "parentId")
+	includeResolved := argBoolAny(args, false, "include_resolved", "includeResolved")
 	base := "/api/artifacts/" + url.PathEscape(artifact.ID) + "/comments"
 	if s.daemonReachable(ctx) {
 		var result map[string]any
 		switch action {
 		case "list":
 			path := base + "?includeResolved=0"
-			if argBool(args, "includeResolved", false) {
+			if includeResolved {
 				path = base + "?includeResolved=1"
 			}
 			err = s.doDaemonJSON(ctx, http.MethodGet, path, nil, &result)
 		case "add":
 			err = s.doDaemonJSON(ctx, http.MethodPost, base, map[string]any{
-				"author": author, "body": body, "parentId": argString(args, "parentId"), "anchor": anchor,
+				"author": author, "body": body, "parentId": parentID, "anchor": anchor,
 			}, &result)
 		case "reply":
-			commentID := argString(args, "commentId")
+			commentID := argStringAny(args, "comment_id", "commentId")
 			if commentID == "" {
-				commentID = argString(args, "parentId")
+				commentID = parentID
 			}
 			if commentID == "" {
 				return nil, fmt.Errorf("commentId or parentId is required for reply")
 			}
 			err = s.doDaemonJSON(ctx, http.MethodPost, base+"/"+url.PathEscape(commentID)+"/reply", map[string]any{"author": author, "body": body, "anchor": anchor}, &result)
 		case "resolve":
-			commentID := argString(args, "commentId")
+			commentID := argStringAny(args, "comment_id", "commentId")
 			if commentID == "" {
 				return nil, fmt.Errorf("commentId is required for resolve")
 			}
@@ -80,7 +82,7 @@ func (s *Server) ArtifactComments(ctx context.Context, args map[string]any) (any
 	}
 	switch action {
 	case "list":
-		comments, err := s.store.ListComments(artifact.ID, argBool(args, "includeResolved", false))
+		comments, err := s.store.ListComments(artifact.ID, includeResolved)
 		if err != nil {
 			return nil, err
 		}
@@ -93,7 +95,7 @@ func (s *Server) ArtifactComments(ctx context.Context, args map[string]any) (any
 			return nil, fmt.Errorf("body is required")
 		}
 		var comment *types.Comment
-		if parentID := argString(args, "parentId"); parentID != "" {
+		if parentID != "" {
 			parent, err := s.store.GetComment(parentID)
 			if err != nil {
 				return nil, err
@@ -113,9 +115,9 @@ func (s *Server) ArtifactComments(ctx context.Context, args map[string]any) (any
 		}
 		return map[string]any{"comment": comment}, nil
 	case "reply":
-		commentID := argString(args, "commentId")
+		commentID := argStringAny(args, "comment_id", "commentId")
 		if commentID == "" {
-			commentID = argString(args, "parentId")
+			commentID = parentID
 		}
 		if commentID == "" {
 			return nil, fmt.Errorf("commentId or parentId is required for reply")
@@ -136,7 +138,7 @@ func (s *Server) ArtifactComments(ctx context.Context, args map[string]any) (any
 		}
 		return map[string]any{"comment": comment}, nil
 	case "resolve":
-		commentID := argString(args, "commentId")
+		commentID := argStringAny(args, "comment_id", "commentId")
 		if commentID == "" {
 			return nil, fmt.Errorf("commentId is required for resolve")
 		}

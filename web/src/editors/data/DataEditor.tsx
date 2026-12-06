@@ -13,7 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { EditorProps } from './types';
+import type { EditorProps } from '../types';
 import {
   computeDatasetKPIs,
   datasetFileName,
@@ -55,7 +55,7 @@ function formatMetric(value: number): string {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value);
 }
 
-export function DataEditor({ artifact, theme, api, onOpenExport, onRunCheck }: EditorProps) {
+export function DataEditor({ artifact, revision, theme, api, onOpenExport, onRunCheck }: EditorProps) {
   const [meta, setMeta] = useState<DashboardMeta | null>(null);
   const [datasets, setDatasets] = useState<Record<string, DatasetRecord>>({});
   const [activeName, setActiveName] = useState('');
@@ -76,6 +76,7 @@ export function DataEditor({ artifact, theme, api, onOpenExport, onRunCheck }: E
   const chartContainer = useRef<HTMLDivElement>(null);
   const chartInstance = useRef<echarts.ECharts | null>(null);
   const loadedNames = useRef<string[]>([]);
+  const loadedRevision = useRef(revision);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -109,6 +110,12 @@ export function DataEditor({ artifact, theme, api, onOpenExport, onRunCheck }: E
   }, [api]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (revision === loadedRevision.current || saveState === 'saving') return;
+    loadedRevision.current = revision;
+    void load();
+  }, [load, revision, saveState]);
 
   const activeDataset = activeName ? datasets[activeName] : undefined;
   const kpis = useMemo<DatasetKPIs | null>(() => activeDataset ? computeDatasetKPIs(activeDataset) : null, [activeDataset]);

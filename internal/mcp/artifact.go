@@ -34,7 +34,7 @@ func (s *Server) Artifact(ctx context.Context, args map[string]any) (any, error)
 		if argBool(args, "create", false) {
 			createArgs := map[string]any{
 				"type": argString(args, "type"), "title": argString(args, "title"),
-				"designSystemId": argString(args, "designSystemId"), "sessionId": argString(args, "sessionId"), "agentName": argString(args, "agentName"),
+				"designSystemId": argStringAny(args, "design_system_id", "designSystemId"), "sessionId": argStringAny(args, "session_id", "sessionId"), "agentName": argStringAny(args, "agent_name", "agentName"),
 			}
 			if createArgs["type"] == "" {
 				createArgs["type"] = string(recommendation.TypeID)
@@ -96,9 +96,9 @@ func (s *Server) Artifact(ctx context.Context, args map[string]any) (any, error)
 		}
 		body := map[string]any{
 			"path": argString(args, "path"), "width": argInt(args, "width", 0), "height": argInt(args, "height", 0),
-			"theme": argString(args, "theme"), "format": argString(args, "format"), "outputPath": argString(args, "outputPath"),
-			"landscape": argBool(args, "landscape", false), "fps": argInt(args, "fps", 0), "durationSec": argFloat(args, "durationSec", 0),
-			"sheetName": argString(args, "sheetName"),
+			"theme": argString(args, "theme"), "format": argString(args, "format"), "outputPath": argStringAny(args, "output_path", "outputPath"),
+			"landscape": argBool(args, "landscape", false), "fps": argInt(args, "fps", 0), "durationSec": argFloatAny(args, 0, "duration_sec", "durationSec"),
+			"sheetName": argStringAny(args, "sheet_name", "sheetName"),
 		}
 		var result map[string]any
 		endpoint := "/api/artifacts/" + url.PathEscape(artifact.ID) + "/" + action
@@ -143,8 +143,8 @@ func (s *Server) createArtifact(ctx context.Context, args map[string]any) (any, 
 	if s.daemonReachable(ctx) {
 		var result map[string]any
 		body := map[string]any{
-			"type": string(typeID), "title": argString(args, "title"), "designSystemId": argString(args, "designSystemId"),
-			"sessionId": argString(args, "sessionId"), "agentName": argString(args, "agentName"),
+			"type": string(typeID), "title": argString(args, "title"), "designSystemId": argStringAny(args, "design_system_id", "designSystemId"),
+			"sessionId": argStringAny(args, "session_id", "sessionId"), "agentName": argStringAny(args, "agent_name", "agentName"),
 		}
 		if err := s.doDaemonJSON(ctx, http.MethodPost, "/api/artifacts", body, &result); err != nil {
 			return nil, err
@@ -159,7 +159,7 @@ func (s *Server) createArtifact(ctx context.Context, args map[string]any) (any, 
 	id := uuid.NewString()
 	artifact := &types.Artifact{
 		ID: id, Type: typeID, Title: title, RootDir: filepath.Join(s.homeDir, "artifacts", id),
-		DesignSystemID: argString(args, "designSystemId"), SessionID: argString(args, "sessionId"), AgentName: argString(args, "agentName"),
+		DesignSystemID: argStringAny(args, "design_system_id", "designSystemId"), SessionID: argStringAny(args, "session_id", "sessionId"), AgentName: argStringAny(args, "agent_name", "agentName"),
 	}
 	var ds *types.Artifact
 	if artifact.DesignSystemID != "" {
@@ -210,19 +210,16 @@ func (s *Server) openArtifact(ctx context.Context, args map[string]any) (any, er
 	if err != nil {
 		return nil, err
 	}
+	if err := s.ensureDaemon(ctx); err != nil {
+		return nil, err
+	}
 	viewURL := s.DaemonURL() + "/a/" + url.PathEscape(artifact.ID)
 	result := map[string]any{
 		"view_url": viewURL, "daemon_url": s.DaemonURL(), "opened_system_browser": false,
 	}
-	if argBool(args, "preferEmbedded", false) {
+	if argBoolAny(args, false, "prefer_embedded", "preferEmbedded") {
 		return result, nil
 	}
-	if err := s.ensureDaemon(ctx); err != nil {
-		return nil, err
-	}
-	viewURL = s.DaemonURL() + "/a/" + url.PathEscape(artifact.ID)
-	result["view_url"] = viewURL
-	result["daemon_url"] = s.DaemonURL()
 	if err := s.openSystemBrowser(ctx, viewURL); err != nil {
 		result["warning"] = "system browser could not be opened: " + err.Error()
 		return result, nil
@@ -260,7 +257,7 @@ func (s *Server) installDesignSystem(ctx context.Context, args map[string]any) (
 	if err != nil {
 		return nil, err
 	}
-	id := argString(args, "designSystemId")
+	id := argStringAny(args, "design_system_id", "designSystemId")
 	if id == "" {
 		return nil, fmt.Errorf("designSystemId is required")
 	}
@@ -298,7 +295,7 @@ func (s *Server) taste(ctx context.Context, args map[string]any) (any, error) {
 	if targetURL == "" {
 		return nil, fmt.Errorf("url is required")
 	}
-	apply := argBool(args, "applyToTokens", false)
+	apply := argBoolAny(args, false, "apply_to_tokens", "applyToTokens")
 	if s.daemonReachable(ctx) {
 		var result map[string]any
 		if err := s.doDaemonJSON(ctx, http.MethodPost, "/api/artifacts/"+url.PathEscape(artifact.ID)+"/taste", map[string]any{"url": targetURL, "applyToTokens": apply}, &result); err != nil {

@@ -110,7 +110,7 @@ func (s *Server) serveArtifactFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, err := os.ReadFile(absolute)
-	if err != nil && os.IsNotExist(err) && strings.HasSuffix(clean, "/support.js") {
+	if err != nil && os.IsNotExist(err) && (clean == "support.js" || strings.HasSuffix(clean, "/support.js")) {
 		data = []byte(fallbackSupportJS)
 		err = nil
 	}

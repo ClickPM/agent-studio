@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/agent-studio/studio/internal/daemon"
@@ -79,7 +80,7 @@ func waitForListenAddr(ctx context.Context, service *daemon.Server, configured s
 	defer ticker.Stop()
 	for {
 		addr := service.Addr()
-		if configured != ":0" || (addr != "" && addr != ":0") {
+		if !strings.HasSuffix(configured, ":0") || (addr != "" && !strings.HasSuffix(addr, ":0")) {
 			return addr, nil
 		}
 		select {

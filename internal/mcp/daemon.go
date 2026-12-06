@@ -25,9 +25,13 @@ func (s *Server) DaemonURL() string {
 func (s *Server) HomeDir() string { return s.homeDir }
 
 func (s *Server) daemonReachable(ctx context.Context) bool {
+	return s.daemonURLReachable(ctx, s.DaemonURL())
+}
+
+func (s *Server) daemonURLReachable(ctx context.Context, daemonURL string) bool {
 	requestCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
 	defer cancel()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, s.DaemonURL()+"/api/health", nil)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, daemonURL+"/api/health", nil)
 	if err != nil {
 		return false
 	}
@@ -63,8 +67,8 @@ func (s *Server) ensureDaemon(ctx context.Context) error {
 		case <-deadline.C:
 			return fmt.Errorf("daemon at %s did not become ready", configuredURL)
 		case <-ticker.C:
+			s.refreshDaemonURL()
 			if s.daemonReachable(ctx) {
-				s.refreshDaemonURL()
 				return nil
 			}
 		}
@@ -155,7 +159,7 @@ func (s *Server) doDaemonJSON(ctx context.Context, method, path string, body, ou
 
 func (s *Server) refreshDaemonURL() {
 	current := s.DaemonURL()
-	if !strings.HasSuffix(current, ":0") {
+	if !strings.HasSuffix(current, ":0") && s.daemonURLReachable(context.Background(), current) {
 		return
 	}
 	data, err := os.ReadFile(filepath.Join(s.homeDir, "daemon.json"))
@@ -173,7 +177,7 @@ func (s *Server) refreshDaemonURL() {
 	if resolved == "" && metadata.Addr != "" {
 		resolved = "http://" + normalizeHost(metadata.Addr)
 	}
-	if resolved == "" {
+	if resolved == "" || resolved == current || !s.daemonURLReachable(context.Background(), resolved) {
 		return
 	}
 	s.daemonMu.Lock()

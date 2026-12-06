@@ -13,7 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { EditorProps } from './types';
+import type { EditorProps } from '../types';
 import {
   cellFormula,
   cellInputValue,
@@ -49,7 +49,7 @@ function rawCellValue(sheet: SheetRecord, reference: string): string {
   return cellInputValue(sheet.cells[reference]?.value);
 }
 
-export function SheetsEditor({ artifact, comments, theme, api, onOpenExport }: EditorProps) {
+export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenExport }: EditorProps) {
   const [workbook, setWorkbook] = useState<WorkbookRecord | null>(null);
   const workbookRef = useRef<WorkbookRecord | null>(null);
   const [activeSheetId, setActiveSheetId] = useState('');
@@ -71,6 +71,7 @@ export function SheetsEditor({ artifact, comments, theme, api, onOpenExport }: E
   const [commentBody, setCommentBody] = useState('');
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const cellButtons = useRef<Record<string, HTMLButtonElement | null>>({});
+  const loadedRevision = useRef(revision);
 
   const applyWorkbook = useCallback((next: WorkbookRecord, preferredId?: string) => {
     const active = next.sheets.find((sheet) => sheet.id === preferredId)
@@ -114,6 +115,12 @@ export function SheetsEditor({ artifact, comments, theme, api, onOpenExport }: E
   }, [api, applyWorkbook, refreshEvaluation]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (revision === loadedRevision.current || saveState === 'saving') return;
+    loadedRevision.current = revision;
+    void load();
+  }, [load, revision, saveState]);
 
   const activeSheet = useMemo(
     () => workbook?.sheets.find((sheet) => sheet.id === activeSheetId) ?? workbook?.sheets[0],

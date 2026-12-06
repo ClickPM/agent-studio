@@ -18,7 +18,7 @@ import {
   SkipForward,
   X,
 } from 'lucide-react';
-import type { CommentAnchor, EditorProps } from './types';
+import type { CommentAnchor, EditorProps } from '../types';
 import {
   clamp,
   formatTimecode,
@@ -71,7 +71,7 @@ function starterSceneHTML(title: string): string {
 </html>`;
 }
 
-export function MotionEditor({ artifact, comments, api, onOpenExport, onSelectComment }: EditorProps) {
+export function MotionEditor({ artifact, comments, revision, api, onOpenExport, onSelectComment }: EditorProps) {
   const [meta, setMeta] = useState<MotionMeta | null>(null);
   const metaRef = useRef<MotionMeta | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -94,6 +94,7 @@ export function MotionEditor({ artifact, comments, api, onOpenExport, onSelectCo
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const loadedRevision = useRef(revision);
 
   const applyMeta = useCallback((next: MotionMeta) => {
     metaRef.current = next;
@@ -115,6 +116,12 @@ export function MotionEditor({ artifact, comments, api, onOpenExport, onSelectCo
   }, [api, applyMeta]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (revision === loadedRevision.current || saveState === 'saving') return;
+    loadedRevision.current = revision;
+    void load();
+  }, [load, revision, saveState]);
 
   const driveFrame = useCallback((time: number) => {
     const currentMeta = metaRef.current;
@@ -197,7 +204,7 @@ export function MotionEditor({ artifact, comments, api, onOpenExport, onSelectCo
   }, [meta]);
 
   useEffect(() => {
-    if (!showSource || !selectedScene) return;
+    if (!showSource || !selectedScene || saveState === 'saving') return;
     let cancelled = false;
     setSourceLoading(true);
     api.readFile(projectScenePath(selectedScene.file))
@@ -205,7 +212,7 @@ export function MotionEditor({ artifact, comments, api, onOpenExport, onSelectCo
       .catch((readError) => { if (!cancelled) setError(readError instanceof Error ? readError.message : 'Unable to read scene source.'); })
       .finally(() => { if (!cancelled) setSourceLoading(false); });
     return () => { cancelled = true; };
-  }, [api, selectedScene, showSource]);
+  }, [api, revision, saveState, selectedScene, showSource]);
 
   const persistMeta = useCallback((next: MotionMeta) => {
     setSaveState('saving');
@@ -340,10 +347,10 @@ export function MotionEditor({ artifact, comments, api, onOpenExport, onSelectCo
           <div ref={viewportRef} className={`relative min-h-0 flex-1 overflow-hidden bg-[var(--studio-bg)] ${commentMode ? 'cursor-crosshair' : ''}`} onClick={handleStageClick} aria-label="Motion stage">
             {activeScene ? (
               <iframe
-                key={`${activeScene.id}-${sceneVersion}`}
+                key={`${activeScene.id}-${revision}-${sceneVersion}`}
                 ref={iframeRef}
                 title={`Scene ${activeScene.id}`}
-                src={`${api.fileUrl(projectScenePath(activeScene.file))}?v=${sceneVersion}`}
+                src={`${api.fileUrl(projectScenePath(activeScene.file))}?v=${revision}-${sceneVersion}`}
                 sandbox="allow-scripts allow-same-origin"
                 onLoad={() => driveFrame(timeRef.current)}
                 className="absolute left-1/2 top-1/2 origin-center rounded-sm bg-white shadow-2xl"

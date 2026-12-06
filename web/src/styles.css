@@ -513,16 +513,6 @@ h1, h2, h3, h4, p { margin-top: 0; }
 .page-manifest-panel > .ui-field, .page-manifest-panel > .ui-button { margin-right: 14px; margin-left: 14px; }
 .page-manifest-panel > .ui-button { align-self: flex-start; margin-top: 11px; }
 
-/* Wave 3 slots */
-.wave-slot { display: grid; place-items: center; height: 100%; padding: 30px; background: var(--studio-bg); }
-.wave-slot-card { display: flex; flex-direction: column; align-items: center; width: min(460px, 100%); padding: 42px; border: 1px solid var(--studio-border); border-radius: 16px; background: var(--studio-surface); box-shadow: var(--studio-shadow); text-align: center; }
-.wave-slot-icon { display: grid; place-items: center; width: 66px; height: 66px; margin-bottom: 20px; border: 1px solid var(--studio-border); border-radius: 17px; background: var(--studio-accent-soft); color: var(--studio-accent); }
-.wave-slot-card h1 { margin: 14px 0 8px; font-size: 25px; letter-spacing: -.035em; }
-.wave-slot-card > p { color: var(--studio-ink-muted); line-height: 1.65; }
-.wave-slot-contract { display: flex; flex-direction: column; gap: 5px; width: 100%; margin-top: 18px; padding: 13px; border: 1px solid var(--studio-border); border-radius: 8px; background: var(--studio-bg); text-align: left; }
-.wave-slot-contract strong { font-size: 11px; }
-.wave-slot-contract code { color: var(--studio-ink-muted); font-size: 10px; }
-
 @media (max-width: 1180px) {
   .slides-body { grid-template-columns: 180px minmax(0, 1fr) 270px; }
   .page-body { grid-template-columns: minmax(0, 1fr) 310px 250px; }

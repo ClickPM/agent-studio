@@ -55,6 +55,31 @@ func startCLITestDaemon(t *testing.T, home string) (string, context.CancelFunc) 
 	return server.Addr(), cancel
 }
 
+func TestWaitForListenAddrHandlesHostEphemeralPort(t *testing.T) {
+	server, err := daemon.New(daemon.Config{HomeDir: t.TempDir(), Addr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("daemon did not stop")
+		}
+	})
+	addr, err := waitForListenAddr(ctx, server, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if addr == "" || strings.HasSuffix(addr, ":0") {
+		t.Fatalf("ephemeral listen address = %q", addr)
+	}
+}
+
 func TestCLITypesCreateListCheckDataCommentsExportAndSkill(t *testing.T) {
 	home := t.TempDir()
 	addr, _ := startCLITestDaemon(t, home)

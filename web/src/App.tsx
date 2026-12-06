@@ -1,48 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Clapperboard, FileText, Table2 } from 'lucide-react';
 import { createEditorAPI } from './api/client';
 import { useStudioStore } from './store/studioStore';
-import type { EditorProps, TypeSpecRecord } from './editors/types';
+import type { EditorProps } from './editors/types';
 import { DesignEditor } from './editors/design/DesignEditor';
 import { DesignSystemEditor } from './editors/design-system/DesignSystemEditor';
 import { WhiteboardEditor } from './editors/whiteboard/WhiteboardEditor';
 import { SlidesEditor } from './editors/slides/SlidesEditor';
 import { PageEditor } from './editors/page/PageEditor';
+import { DocsEditor } from './editors/docs/DocsEditor';
+import { SheetsEditor } from './editors/sheets/SheetsEditor';
+import { DataEditor } from './editors/data/DataEditor';
+import { MotionEditor } from './editors/motion/MotionEditor';
 import { LibraryView } from './shell/LibraryView';
 import { WorkspaceTopBar } from './shell/WorkspaceTopBar';
 import { CommentsDrawer } from './shell/CommentsDrawer';
 import { ConformanceDrawer } from './shell/ConformanceDrawer';
 import { ExportModal } from './shell/ExportModal';
-import { Badge, Button, Spinner } from './shell/ui';
+import { Button, Spinner } from './shell/ui';
 
 function readRoute(): string | null {
   const match = window.location.pathname.match(/^\/a\/([^/]+)\/?$/);
   if (!match) return null;
   try { return decodeURIComponent(match[1]); } catch { return null; }
-}
-
-function WaveThreeSlot({ type, spec }: { type: string; spec?: TypeSpecRecord }) {
-  const content = {
-    docs: { title: 'Documents', description: 'Multi-tab rich-text editing is being connected in Wave 3.', icon: FileText },
-    sheets: { title: 'Spreadsheets', description: 'Formula grids and CSV import are being connected in Wave 3.', icon: Table2 },
-    data: { title: 'Data dashboards', description: 'Datasets and interactive charts are being connected in Wave 3.', icon: BarChart3 },
-    motion: { title: 'Motion', description: 'Timeline editing and playback are being connected in Wave 3.', icon: Clapperboard },
-  }[type] ?? { title: spec?.name ?? type, description: 'This artifact type is ready for its editor integration.', icon: FileText };
-  const Icon = content.icon;
-  return (
-    <main className="wave-slot">
-      <div className="wave-slot-card">
-        <div className="wave-slot-icon"><Icon size={30} aria-hidden="true" /></div>
-        <Badge tone="accent">Wave 3 editor slot</Badge>
-        <h1>{content.title}</h1>
-        <p>{content.description}</p>
-        <div className="wave-slot-contract">
-          <strong>Editor contract ready</strong>
-          <code>EditorProps · EditorAPI · {spec?.storage ?? 'files'} storage</code>
-        </div>
-      </div>
-    </main>
-  );
 }
 
 export default function App() {
@@ -121,10 +100,10 @@ export default function App() {
       case 'whiteboard': return <WhiteboardEditor {...editorProps} />;
       case 'slides': return <SlidesEditor {...editorProps} />;
       case 'page': return <PageEditor {...editorProps} />;
-      case 'docs':
-      case 'sheets':
-      case 'data':
-      case 'motion': return <WaveThreeSlot type={editorProps.artifact.type} spec={activeType} />;
+      case 'docs': return <DocsEditor {...editorProps} />;
+      case 'sheets': return <SheetsEditor {...editorProps} />;
+      case 'data': return <DataEditor {...editorProps} />;
+      case 'motion': return <MotionEditor {...editorProps} />;
       default: return <PageEditor {...editorProps} />;
     }
   };

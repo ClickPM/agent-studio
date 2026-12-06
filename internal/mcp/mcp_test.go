@@ -111,6 +111,9 @@ func TestMCPToolRegistrationAndArtifactActions(t *testing.T) {
 			t.Fatalf("incomplete schema for %s: %#v", name, tool.Tool.InputSchema)
 		}
 	}
+	if tools["Artifact"].Tool.InputSchema.Properties["prefer_embedded"] == nil {
+		t.Fatal("Artifact schema does not advertise prefer_embedded")
+	}
 	quickstart := callTool(t, service.HandleArtifact, map[string]any{"action": "quickstart", "intent": "sales presentation deck"})
 	recommendation := quickstart["recommendation"].(map[string]any)
 	if recommendation["typeId"] != "slides" {
@@ -195,14 +198,54 @@ func TestMCPArtifactDataAndComments(t *testing.T) {
 	}
 }
 
+func TestMCPAcceptsSnakeCaseAliases(t *testing.T) {
+	service := newMCPTestService(t)
+	designSystem := callTool(t, service.HandleArtifact, map[string]any{
+		"action": "create", "type": "design-system", "title": "Alias DS", "session_id": "alias-session", "agent_name": "alias-agent",
+	})
+	dsID := artifactIDFromMCP(t, designSystem)
+	design := callTool(t, service.HandleArtifact, map[string]any{
+		"action": "create", "type": "design", "title": "Alias Design", "design_system_id": dsID, "session_id": "alias-session", "agent_name": "alias-agent",
+	})
+	id := artifactIDFromMCP(t, design)
+	got := callTool(t, service.HandleArtifact, map[string]any{"action": "get", "id": id})
+	artifact := got["artifact"].(map[string]any)
+	if artifact["designSystemId"] != dsID || artifact["sessionId"] != "alias-session" || artifact["agentName"] != "alias-agent" {
+		t.Fatalf("snake_case create aliases were not persisted: %#v", artifact)
+	}
+	installed := callTool(t, service.HandleArtifact, map[string]any{"action": "install_ds", "id": id, "design_system_id": dsID})
+	if installed["ok"] != true {
+		t.Fatalf("snake_case install_ds failed: %#v", installed)
+	}
+	comment := callTool(t, service.HandleArtifactComments, map[string]any{"action": "add", "id": id, "body": "Alias review"})
+	commentID := comment["comment"].(map[string]any)["id"].(string)
+	callTool(t, service.HandleArtifactComments, map[string]any{"action": "reply", "id": id, "comment_id": commentID, "body": "Alias reply"})
+	pending := callTool(t, service.HandleArtifactComments, map[string]any{"action": "pending", "session_id": "alias-session"})
+	if len(pending["comments"].([]any)) != 2 {
+		t.Fatalf("snake_case pending failed: %#v", pending)
+	}
+	callTool(t, service.HandleArtifactComments, map[string]any{"action": "resolve", "id": id, "comment_id": commentID})
+	comments := callTool(t, service.HandleArtifactComments, map[string]any{"action": "list", "id": id, "include_resolved": true})
+	if len(comments["comments"].([]any)) != 2 {
+		t.Fatalf("snake_case include_resolved failed: %#v", comments)
+	}
+}
+
 func TestMCPOpenPreferEmbeddedAndSystemBrowser(t *testing.T) {
 	var healthCalls int32
+	var viewCalls int32
 	var openCalls int32
 	var starterCalls int32
 	daemonServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {
 			atomic.AddInt32(&healthCalls, 1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/a/") {
+			atomic.AddInt32(&viewCalls, 1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("Agent Studio"))
 			return
 		}
 		http.NotFound(w, r)
@@ -225,14 +268,22 @@ func TestMCPOpenPreferEmbeddedAndSystemBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer service.Close()
-	embedded := callTool(t, service.HandleArtifact, map[string]any{"action": "open", "id": id, "preferEmbedded": true})
+	embedded := callTool(t, service.HandleArtifact, map[string]any{"action": "open", "id": id, "prefer_embedded": true})
 	if embedded["opened_system_browser"] != false || embedded["view_url"] != daemonServer.URL+"/a/"+id {
 		t.Fatalf("embedded open response: %#v", embedded)
 	}
-	if atomic.LoadInt32(&openCalls) != 0 || atomic.LoadInt32(&healthCalls) != 0 || atomic.LoadInt32(&starterCalls) != 0 {
-		t.Fatal("preferEmbedded contacted the daemon or opened a browser")
+	response, err := http.Get(embedded["view_url"].(string))
+	if err != nil {
+		t.Fatalf("embedded view_url is not live: %v", err)
 	}
-	system := callTool(t, service.HandleArtifact, map[string]any{"action": "open", "id": id})
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || atomic.LoadInt32(&viewCalls) != 1 {
+		t.Fatalf("embedded view_url status = %d", response.StatusCode)
+	}
+	if atomic.LoadInt32(&openCalls) != 0 || atomic.LoadInt32(&healthCalls) == 0 || atomic.LoadInt32(&starterCalls) != 0 {
+		t.Fatal("prefer_embedded did not verify the daemon or opened a browser")
+	}
+	system := callTool(t, service.HandleArtifact, map[string]any{"action": "open", "id": id, "prefer_embedded": false})
 	if system["opened_system_browser"] != true || atomic.LoadInt32(&openCalls) != 1 || atomic.LoadInt32(&healthCalls) == 0 {
 		t.Fatalf("system open response: %#v calls=%d health=%d", system, openCalls, healthCalls)
 	}

@@ -341,6 +341,10 @@ func TestDaemonFileConfinementSupportFallbackAndUI(t *testing.T) {
 	if !bytes.Equal(fallback, originalSupport) {
 		t.Fatal("fallback support.js differs from registry.Scaffold output")
 	}
+	rootFallback := getBytes(t, a.http, "/files/"+design.ID+"/support.js", http.StatusOK)
+	if !bytes.Equal(rootFallback, originalSupport) {
+		t.Fatal("root fallback support.js differs from registry.Scaffold output")
+	}
 	for _, unsafe := range []string{"../studio.db", "..%2Fstudio.db", "/etc/passwd", `..\studio.db`} {
 		response, err := http.Get(a.http.URL + "/api/artifacts/" + design.ID + "/file?path=" + unsafe)
 		if err != nil {

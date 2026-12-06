@@ -7,6 +7,7 @@ import (
 
 	"github.com/agent-studio/studio/internal/registry"
 	"github.com/agent-studio/studio/internal/types"
+	"github.com/agent-studio/studio/skills"
 	"github.com/spf13/cobra"
 )
 
@@ -115,46 +116,10 @@ func installStudioSkill(target, directory string) ([]string, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(path, []byte(studioSkill), 0o644); err != nil {
+		if err := os.WriteFile(path, skills.StudioSkill, 0o644); err != nil {
 			return nil, err
 		}
 		paths = append(paths, path)
 	}
 	return paths, nil
 }
-
-const studioSkill = `---
-name: studio
-description: Create, inspect, edit, review, render, and export Agent Studio artifacts through the unified MCP tools or studio CLI.
----
-
-# Agent Studio
-
-Use the MCP tools **Artifact**, **ArtifactData**, and **ArtifactComments** when
-available. They operate on the same local studio home as the CLI.
-
-## Workflow
-
-1. Use ` + "`Artifact`" + ` with ` + "`action: \"quickstart\"`" + ` to choose a type, then
-   ` + "`action: \"create\"`" + ` with a title and optional ` + "`designSystemId`" + `.
-2. Read the artifact with ` + "`action: \"get\"`" + ` to discover its marker and files.
-3. Edit files with byte-preserving DC patches for .dc.html, or use
-   ` + "`ArtifactData`" + ` for confined structured JSON.
-4. Run ` + "`Artifact`" + ` ` + "`action: \"check\"`" + ` before delivery. Fix every error
-   diagnostic; warnings should be reviewed.
-5. Export with ` + "`action: \"export\"`" + ` and an appropriate format. Browser-backed
-   PNG/PDF/MP4/GIF actions require a local Chrome/Chromium installation.
-
-## Review queue
-
-Add spatial, element, tab, cell, or timeline context with ` + "`ArtifactComments`" + `.
-Use ` + "`action: \"pending\"`" + ` with the session ID to collect unresolved feedback,
-reply through the tool, and resolve each comment after addressing it.
-
-## CLI equivalents
-
-` + "`studio types list`" + `, ` + "`studio create`" + `, ` + "`studio list`" + `,
-` + "`studio open`" + `, ` + "`studio check`" + `, ` + "`studio data`" + `,
-` + "`studio comments`" + `, and ` + "`studio export`" + ` mirror the MCP actions.
-Pass ` + "`--json`" + ` for machine-readable output.
-`

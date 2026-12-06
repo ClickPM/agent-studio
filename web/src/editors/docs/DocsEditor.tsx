@@ -32,7 +32,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import type { CommentRecord, EditorAPI, EditorProps } from './types';
+import type { CommentRecord, EditorAPI, EditorProps } from '../types';
 
 interface Suggestion {
   id: string;
@@ -145,7 +145,7 @@ function replaceSuggestionText(editor: Editor, originalText: string, suggestedTe
   return replaced;
 }
 
-export function DocsEditor({ artifact, comments, api, onOpenExport, onSelectComment }: EditorProps) {
+export function DocsEditor({ artifact, comments, revision, api, onOpenExport, onSelectComment }: EditorProps) {
   const [meta, setMeta] = useState<DocMeta | null>(null);
   const metaRef = useRef<DocMeta | null>(null);
   const [tabs, setTabs] = useState<Record<string, DocTab>>({});
@@ -157,6 +157,7 @@ export function DocsEditor({ artifact, comments, api, onOpenExport, onSelectComm
   const [renameTab, setRenameTab] = useState<{ id: string; name: string } | null>(null);
   const tabSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const metaSaveQueue = useRef<Promise<void>>(Promise.resolve());
+  const loadedRevision = useRef(revision);
 
   const updateTabs = useCallback((next: Record<string, DocTab>) => {
     tabsRef.current = next;
@@ -226,6 +227,12 @@ export function DocsEditor({ artifact, comments, api, onOpenExport, onSelectComm
   }, [api]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (revision === loadedRevision.current || saveState === 'saving') return;
+    loadedRevision.current = revision;
+    void load();
+  }, [load, revision, saveState]);
 
   const saveContent = useCallback(async (id: string, content: JSONContent) => {
     const current = tabsRef.current[id];
@@ -355,7 +362,7 @@ export function DocsEditor({ artifact, comments, api, onOpenExport, onSelectComm
         </aside>
 
         <DocCanvas
-          key={activeTab.id}
+          key={`${activeTab.id}-${revision}`}
           tab={activeTab}
           api={api}
           comments={tabComments}
