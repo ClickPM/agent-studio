@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -84,7 +83,7 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 	res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
 		ArtifactID: artifact.ID,
 		Kind:       "file",
-		Principal:  principalFromRequest(r, ""),
+		Principal:  versioningPrincipal(r, ""),
 		Changes:    []versioning.Change{{Path: rawPath, Content: data}},
 	})
 	if err != nil {
@@ -96,30 +95,6 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 		"bytes":   len(data),
 		"version": res.Version.Number,
 	})
-}
-
-func (s *Server) serveArtifactFile(w http.ResponseWriter, r *http.Request) {
-	artifact, err := s.artifact(chi.URLParam(r, "id"))
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	rel := chi.URLParam(r, "*")
-	if rel == "" {
-		rel = defaultViewPath(artifact)
-	}
-	data, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, 0, rel)
-	if errors.Is(err, os.ErrNotExist) && (rel == "support.js" || strings.HasSuffix(rel, "/support.js")) {
-		data = []byte(fallbackSupportJS)
-		err = nil
-	}
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(w, r, rel, time.Time{}, bytes.NewReader(data))
 }
 
 // writeExportFileAtomic writes an export artifact under <home>/exports/<id>/.
@@ -178,13 +153,22 @@ func defaultViewPath(artifact *types.Artifact) string {
 	}
 }
 
+func isReservedAppPath(p string) bool {
+	for _, prefix := range []string{"/api", "/files", "/c", "/__studio", "/ws", "/mcp", "/auth"} {
+		if p == prefix || strings.HasPrefix(p, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) serveUI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/files" || strings.HasPrefix(r.URL.Path, "/files/") || r.URL.Path == "/ws" {
-		writeError(w, http.StatusNotFound, "not_found", "API route not found")
+	if isReservedAppPath(r.URL.Path) {
+		writeError(w, http.StatusNotFound, "not_found", "route not found")
 		return
 	}
 	dist, err := webui.DistFS()

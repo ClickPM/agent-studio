@@ -191,13 +191,22 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
           }
         }
         for (const artboard of lod.active) {
+          const nextSource = artboardUrlRef.current?.(artboard) ?? artboard.file;
+          if (!nextSource) {
+            const existing = iframeEntries.current.get(artboard.id);
+            if (existing) {
+              existing.element.remove();
+              iframeEntries.current.delete(artboard.id);
+            }
+            continue;
+          }
           let entry = iframeEntries.current.get(artboard.id);
           if (!entry) {
             const element = document.createElement('iframe');
             element.className = 'canvas-engine-artboard-iframe';
             element.title = artboard.title;
             element.setAttribute('data-artboard-id', artboard.id);
-            element.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-modals');
+            element.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-downloads');
             element.setAttribute('loading', 'lazy');
             element.tabIndex = -1;
             element.style.position = 'absolute';
@@ -209,12 +218,11 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
             element.style.width = `${artboard.width}px`;
             element.style.height = `${artboard.height}px`;
             element.style.pointerEvents = interactingRef.current ? 'none' : 'auto';
-            element.src = artboardUrlRef.current?.(artboard) ?? artboard.file;
+            element.src = nextSource;
             iframeLayer.appendChild(element);
             entry = { artboardId: artboard.id, element };
             iframeEntries.current.set(artboard.id, entry);
           }
-          const nextSource = artboardUrlRef.current?.(artboard) ?? artboard.file;
           if (entry.element.getAttribute('src') !== nextSource) entry.element.src = nextSource;
           entry.element.style.width = `${artboard.width}px`;
           entry.element.style.height = `${artboard.height}px`;

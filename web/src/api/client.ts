@@ -5,6 +5,7 @@ import type {
   DiagnosticRecord,
   EditorAPI,
   ExportResultRecord,
+  FileUrlOptions,
   TypeSpecRecord,
 } from '../editors/types';
 
@@ -28,8 +29,21 @@ export interface TasteResult {
   tokens: Record<string, unknown>;
 }
 
+export interface WhoAmI {
+  tokenName: string;
+  role: string;
+  actor: string;
+}
+
+export interface ContentUrlResult {
+  baseUrl: string;
+  version: number;
+  expiresAt: string;
+}
+
 export interface StudioEvent {
   type: string;
+  projectId?: string;
   artifactId?: string;
   payload?: unknown;
   timestamp: number;
@@ -45,6 +59,12 @@ export class StudioApiError extends Error {
   }
 }
 
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 function joinUrl(base: string, path: string): string {
   return `${base.replace(/\/$/, '')}${path}`;
 }
@@ -58,12 +78,18 @@ function query(params: Record<string, string | number | boolean | undefined>): s
   return result ? `?${result}` : '';
 }
 
-async function request<T>(base: string, path: string, init?: RequestInit): Promise<T> {
+interface RequestOptions extends RequestInit {
+  skipUnauthorizedHandler?: boolean;
+}
+
+async function request<T>(base: string, path: string, init?: RequestOptions): Promise<T> {
+  const { skipUnauthorizedHandler, ...fetchInit } = init ?? {};
   const response = await fetch(joinUrl(base, path), {
-    ...init,
+    credentials: 'same-origin',
+    ...fetchInit,
     headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
+      ...(fetchInit.body ? { 'Content-Type': 'application/json' } : {}),
+      ...fetchInit.headers,
     },
   });
   if (response.status === 204) return undefined as T;
@@ -77,6 +103,9 @@ async function request<T>(base: string, path: string, init?: RequestInit): Promi
     }
   }
   if (!response.ok) {
+    if (response.status === 401 && !skipUnauthorizedHandler) {
+      unauthorizedHandler?.();
+    }
     const message =
       data && typeof data === 'object' && 'error' in data
         ? String((data as { error: unknown }).error)
@@ -102,19 +131,36 @@ function encodeRelPath(path: string): string {
     .join('/');
 }
 
+export function buildContentFileUrl(baseUrl: string, relPath: string, opts?: FileUrlOptions): string {
+  if (!baseUrl) return '';
+  const prefix = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  const encoded = encodeRelPath(relPath);
+  const suffix = opts?.bridge ? '?studio_bridge=1' : '';
+  return `${prefix}${encoded}${suffix}`;
+}
+
+export function updateContentBaseVersion(baseUrl: string, version: number): string {
+  if (!baseUrl || !Number.isInteger(version) || version < 1) return baseUrl;
+  return baseUrl.replace(/\/v\d+\/$/, `/v${version}/`);
+}
+
 export interface StudioClient {
   base: string;
   health: () => Promise<{ status?: string; ok?: boolean; [key: string]: unknown }>;
+  whoami: () => Promise<WhoAmI>;
+  createSession: (token: string) => Promise<WhoAmI>;
+  deleteSession: () => Promise<{ ok: boolean }>;
   listTypes: () => Promise<{ types: TypeSpecRecord[] }>;
   importClaudeType: (input: { srcPath: string; id: string; name?: string }) => Promise<{ type: TypeSpecRecord }>;
   listArtifacts: (filters?: { type?: string; q?: string }) => Promise<{ artifacts: ArtifactRecord[] }>;
   createArtifact: (input: { type: string; title: string; designSystemId?: string }) => Promise<{ artifact: ArtifactRecord }>;
   getArtifact: (id: string) => Promise<ArtifactDetail>;
-  updateArtifact: (id: string, input: { title?: string; designSystemId?: string }) => Promise<{ artifact: ArtifactRecord }>;
+  getContentUrl: (id: string, version?: number) => Promise<ContentUrlResult>;
+  updateArtifact: (id: string, input: { title?: string; designSystemId?: string }) => Promise<{ artifact: ArtifactRecord; version?: number }>;
   deleteArtifact: (id: string) => Promise<{ deleted: true }>;
   listFiles: (id: string) => Promise<{ files: string[] }>;
   readFile: (id: string, path: string) => Promise<{ path: string; content: string }>;
-  writeFile: (id: string, path: string, content: string) => Promise<{ path: string; bytes: number }>;
+  writeFile: (id: string, path: string, content: string) => Promise<{ path: string; bytes: number; version?: number }>;
   patchDC: (
     id: string,
     input: {
@@ -127,38 +173,41 @@ export interface StudioClient {
       newText?: string;
       props?: Record<string, unknown>;
     },
-  ) => Promise<{ path: string; content: string }>;
+  ) => Promise<{ path: string; content: string; version?: number }>;
   getData: <T = unknown>(id: string, path: string) => Promise<T>;
   listData: (id: string, dir?: string) => Promise<Array<{ path: string; isDir: boolean; size: number }>>;
-  setData: (id: string, path: string, value: unknown) => Promise<void>;
-  patchData: (id: string, path: string, patch: Record<string, unknown>) => Promise<void>;
-  deleteData: (id: string, path: string) => Promise<void>;
+  setData: (id: string, path: string, value: unknown) => Promise<{ ok?: boolean; version?: number } | void>;
+  patchData: (id: string, path: string, patch: Record<string, unknown>) => Promise<{ ok?: boolean; version?: number } | void>;
+  deleteData: (id: string, path: string) => Promise<{ ok?: boolean; version?: number } | void>;
   evalSheets: (id: string, path?: string) => Promise<{ sheets: Record<string, string[][]> }>;
-  importCSV: (id: string, csv: string, sheetName?: string) => Promise<unknown>;
+  importCSV: (id: string, csv: string, sheetName?: string) => Promise<{ ok?: boolean; sheet?: unknown; version?: number }>;
   listComments: (id: string, includeResolved?: boolean) => Promise<{ comments: CommentRecord[] }>;
   addComment: (id: string, input: { author?: string; body: string; parentId?: string; anchor?: CommentAnchor }) => Promise<{ comment: CommentRecord }>;
   replyToComment: (id: string, commentId: string, input: { author?: string; body: string; anchor?: CommentAnchor }) => Promise<{ comment: CommentRecord }>;
   resolveComment: (id: string, commentId: string) => Promise<unknown>;
   check: (id: string) => Promise<CheckResult>;
-  generateDesignSystem: (id: string) => Promise<{ ok: boolean; files: string[] }>;
-  installDesignSystem: (id: string, designSystemId: string) => Promise<{ ok: boolean; artifact: ArtifactRecord }>;
+  generateDesignSystem: (id: string) => Promise<{ ok: boolean; files: string[]; version?: number }>;
+  installDesignSystem: (id: string, designSystemId: string) => Promise<{ ok: boolean; artifact: ArtifactRecord; version?: number }>;
   extractTaste: (id: string, url: string, applyToTokens?: boolean) => Promise<TasteResult>;
   exportArtifact: (id: string, format: string, options?: Record<string, unknown>) => Promise<ExportResultRecord>;
-  fileUrl: (id: string, relPath: string) => string;
 }
 
 export function createStudioClient(base = API_BASE): StudioClient {
-  const post = <T>(path: string, body?: unknown): Promise<T> =>
-    request<T>(base, path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
+  const post = <T>(path: string, body?: unknown, opts?: RequestOptions): Promise<T> =>
+    request<T>(base, path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body), ...opts });
 
   return {
     base,
     health: () => request(base, '/api/health'),
+    whoami: () => request(base, '/api/auth/whoami', { skipUnauthorizedHandler: true }),
+    createSession: (token) => post('/api/auth/session', { token }, { skipUnauthorizedHandler: true }),
+    deleteSession: () => request(base, '/api/auth/session', { method: 'DELETE', skipUnauthorizedHandler: true }),
     listTypes: () => request(base, '/api/types'),
     importClaudeType: (input) => post('/api/types/import-claude', input),
     listArtifacts: (filters = {}) => request(base, `/api/artifacts${query({ type: filters.type, q: filters.q })}`),
     createArtifact: (input) => post('/api/artifacts', input),
     getArtifact: (id) => request(base, artifactPath(id)),
+    getContentUrl: (id, version) => request(base, artifactPath(id, `/content-url${query({ version })}`)),
     updateArtifact: (id, input) => request(base, artifactPath(id), { method: 'PATCH', body: JSON.stringify(input) }),
     deleteArtifact: (id) => request(base, artifactPath(id), { method: 'DELETE' }),
     listFiles: (id) => request(base, artifactPath(id, '/files')),
@@ -191,29 +240,55 @@ export function createStudioClient(base = API_BASE): StudioClient {
     installDesignSystem: (id, designSystemId) => post(artifactPath(id, '/design-system/install'), { designSystemId }),
     extractTaste: (id, url, applyToTokens = false) => post(artifactPath(id, '/taste'), { url, applyToTokens }),
     exportArtifact: (id, format, options = {}) => post(artifactPath(id, '/export'), { format, ...options }),
-    fileUrl: (id, relPath) => `${base}/files/${encodeURIComponent(id)}/${encodeRelPath(relPath)}`,
   };
 }
 
 export const studioClient = createStudioClient();
 
-export function createEditorAPI(artifactId: string): EditorAPI {
+export function createEditorAPI(
+  artifactId: string,
+  contentBaseUrl: string,
+  onVersionUpdate?: (version: number) => void,
+): EditorAPI {
+  const notifyVersion = (result: { version?: number } | void) => {
+    if (result && typeof result.version === 'number' && result.version > 0) {
+      onVersionUpdate?.(result.version);
+    }
+  };
   return {
     readFile: async (path) => (await studioClient.readFile(artifactId, path)).content,
     writeFile: async (path, content) => {
-      await studioClient.writeFile(artifactId, path, content);
+      const result = await studioClient.writeFile(artifactId, path, content);
+      notifyVersion(result);
     },
     listFiles: async () => (await studioClient.listFiles(artifactId)).files,
-    patchDC: async (input) => (await studioClient.patchDC(artifactId, input)).content,
+    patchDC: async (input) => {
+      const result = await studioClient.patchDC(artifactId, input);
+      notifyVersion(result);
+      return result.content;
+    },
     getData: <T = unknown>(path: string) => studioClient.getData<T>(artifactId, path),
     listData: (dir) => studioClient.listData(artifactId, dir),
-    setData: async (path, value) => studioClient.setData(artifactId, path, value),
-    patchData: async (path, patch) => studioClient.patchData(artifactId, path, patch),
-    deleteData: async (path) => studioClient.deleteData(artifactId, path),
+    setData: async (path, value) => {
+      const result = await studioClient.setData(artifactId, path, value);
+      notifyVersion(result);
+    },
+    patchData: async (path, patch) => {
+      const result = await studioClient.patchData(artifactId, path, patch);
+      notifyVersion(result);
+    },
+    deleteData: async (path) => {
+      const result = await studioClient.deleteData(artifactId, path);
+      notifyVersion(result);
+    },
     evalSheets: async (path) => (await studioClient.evalSheets(artifactId, path)).sheets,
-    importCSV: (csv, sheetName) => studioClient.importCSV(artifactId, csv, sheetName),
+    importCSV: async (csv, sheetName) => {
+      const result = await studioClient.importCSV(artifactId, csv, sheetName);
+      notifyVersion(result);
+      return result;
+    },
     exportArtifact: (format, opts) => studioClient.exportArtifact(artifactId, format, opts),
-    fileUrl: (relPath) => studioClient.fileUrl(artifactId, relPath),
+    fileUrl: (relPath, opts) => buildContentFileUrl(contentBaseUrl, relPath, opts),
     addComment: async (body, anchor) => (await studioClient.addComment(artifactId, { body, anchor, author: 'You' })).comment,
   };
 }

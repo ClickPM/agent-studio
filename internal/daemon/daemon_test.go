@@ -26,18 +26,31 @@ type testAPI struct {
 	t      *testing.T
 	server *Server
 	http   *httptest.Server
+	token  string
 }
 
 func newTestAPI(t *testing.T) *testAPI {
 	t.Helper()
-	server, err := New(Config{HomeDir: t.TempDir(), Addr: "127.0.0.1:0"})
+	return newTestAPIWithConfig(t, Config{HomeDir: t.TempDir(), Addr: "127.0.0.1:0"})
+}
+
+func newTestAPIWithConfig(t *testing.T, cfg Config) *testAPI {
+	t.Helper()
+	server, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = server.Close() })
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
-	return &testAPI{t: t, server: server, http: httpServer}
+	if err := server.BindLocalAddr(httpServer.Listener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	tokenBytes, err := os.ReadFile(filepath.Join(server.HomeDir(), "token"))
+	if err != nil {
+		t.Fatalf("read bootstrap token: %v", err)
+	}
+	return &testAPI{t: t, server: server, http: httpServer, token: strings.TrimSpace(string(tokenBytes))}
 }
 
 func (a *testAPI) request(method, path string, body any, status int) map[string]any {
@@ -53,6 +66,9 @@ func (a *testAPI) request(method, path string, body any, status int) map[string]
 	request, err := http.NewRequest(method, a.http.URL+path, reader)
 	if err != nil {
 		a.t.Fatal(err)
+	}
+	if a.token != "" {
+		request.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -76,6 +92,32 @@ func (a *testAPI) request(method, path string, body any, status int) map[string]
 		}
 	}
 	return result
+}
+
+func (a *testAPI) getContentBytes(artifactID, relPath string, status int) []byte {
+	a.t.Helper()
+	cu := a.request(http.MethodGet, "/api/artifacts/"+artifactID+"/content-url", nil, http.StatusOK)
+	baseURL, _ := cu["baseUrl"].(string)
+	if baseURL == "" {
+		a.t.Fatalf("missing baseUrl in content-url response: %#v", cu)
+	}
+	req, err := http.NewRequest(http.MethodGet, baseURL+relPath, nil)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	response, err := a.http.Client().Do(req)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if response.StatusCode != status {
+		a.t.Fatalf("GET %s%s: status %d, want %d: %s", baseURL, relPath, response.StatusCode, status, data)
+	}
+	return data
 }
 
 func (a *testAPI) create(typeID, title, ds string) *types.Artifact {
@@ -114,8 +156,11 @@ func (a *testAPI) export(id, format string) map[string]any {
 func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 	a := newTestAPI(t)
 	health := a.request(http.MethodGet, "/api/health", nil, http.StatusOK)
-	if health["ok"] != true || health["version"] != Version || health["home"] != a.server.HomeDir() {
+	if health["ok"] != true || health["version"] != Version || health["mode"] != ModeLocal || health["publicUrl"] != a.server.URL() || health["contentUrl"] != a.server.ContentURL() {
 		t.Fatalf("unexpected health: %#v", health)
+	}
+	if _, leaked := health["home"]; leaked {
+		t.Fatalf("health exposed home path: %#v", health)
 	}
 	typeResponse := a.request(http.MethodGet, "/api/types", nil, http.StatusOK)
 	if specs, ok := typeResponse["types"].([]any); !ok || len(specs) != 9 {
@@ -123,7 +168,8 @@ func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 	}
 
 	wsURL := "ws" + strings.TrimPrefix(a.http.URL, "http") + "/ws"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	wsHeaders := http.Header{"Authorization": {"Bearer " + a.token}}
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,12 +190,11 @@ func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 		t.Fatalf("design system was not installed: %+v", design)
 	}
 	original := readTestFile(t, filepath.Join(design.RootDir, "project", "home.dc.html"))
-	fileURL := "/files/" + design.ID + "/project/home.dc.html"
-	served := getBytes(t, a.http, fileURL, http.StatusOK)
+	served := a.getContentBytes(design.ID, "project/home.dc.html", http.StatusOK)
 	if !bytes.Equal(served, original) {
 		t.Fatal("static .dc.html bytes differ from disk")
 	}
-	if got := getBytes(t, a.http, fileURL, http.StatusOK); !bytes.Contains(got, []byte("x-dc")) {
+	if got := a.getContentBytes(design.ID, "project/home.dc.html", http.StatusOK); !bytes.Contains(got, []byte("x-dc")) {
 		t.Fatal("served design is not a DC document")
 	}
 	oldText := "A clean starting point for your next idea."
@@ -196,7 +241,12 @@ func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 	}
 	downloadResult := a.export(design.ID, "html")
 	downloadURL, _ := downloadResult["downloadUrl"].(string)
-	downloadResponse, err := http.Get(a.http.URL + downloadURL)
+	downloadReq, err := http.NewRequest(http.MethodGet, a.http.URL+downloadURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloadReq.Header.Set("Authorization", "Bearer "+a.token)
+	downloadResponse, err := a.http.Client().Do(downloadReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,21 +387,26 @@ func TestDaemonFileConfinementSupportFallbackAndUI(t *testing.T) {
 	if err := os.Remove(filepath.Join(design.RootDir, "project", "support.js")); err != nil {
 		t.Fatal(err)
 	}
-	fallback := getBytes(t, a.http, "/files/"+design.ID+"/project/support.js", http.StatusOK)
+	fallback := a.getContentBytes(design.ID, "project/support.js", http.StatusOK)
 	if !bytes.Equal(fallback, originalSupport) {
 		t.Fatal("fallback support.js differs from registry.Scaffold output")
 	}
-	rootFallback := getBytes(t, a.http, "/files/"+design.ID+"/support.js", http.StatusOK)
+	rootFallback := a.getContentBytes(design.ID, "support.js", http.StatusOK)
 	if !bytes.Equal(rootFallback, originalSupport) {
 		t.Fatal("root fallback support.js differs from registry.Scaffold output")
 	}
 	for _, unsafe := range []string{"../studio.db", "..%2Fstudio.db", "/etc/passwd", `..\studio.db`} {
-		response, err := http.Get(a.http.URL + "/api/artifacts/" + design.ID + "/file?path=" + unsafe)
+		req, err := http.NewRequest(http.MethodGet, a.http.URL+"/api/artifacts/"+design.ID+"/file?path="+unsafe, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+a.token)
+		response, err := a.http.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = response.Body.Close()
-		if response.StatusCode < 400 {
+		if response.StatusCode < 400 || response.StatusCode == http.StatusUnauthorized {
 			t.Fatalf("unsafe path %q returned %d", unsafe, response.StatusCode)
 		}
 	}
@@ -362,7 +417,12 @@ func TestDaemonFileConfinementSupportFallbackAndUI(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(design.RootDir, "project", "escape.txt")); err != nil {
 		t.Fatal(err)
 	}
-	response, err := http.Get(a.http.URL + "/api/artifacts/" + design.ID + "/file?path=project/escape.txt")
+	symlinkReq, err := http.NewRequest(http.MethodGet, a.http.URL+"/api/artifacts/"+design.ID+"/file?path=project/escape.txt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	symlinkReq.Header.Set("Authorization", "Bearer "+a.token)
+	response, err := a.http.Client().Do(symlinkReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,20 +447,13 @@ func TestDaemonFileConfinementSupportFallbackAndUI(t *testing.T) {
 
 func TestDaemonBrowserIsLazyAndUnavailableIs503(t *testing.T) {
 	calls := 0
-	server, err := New(Config{
+	a := newTestAPIWithConfig(t, Config{
 		HomeDir: t.TempDir(), Addr: "127.0.0.1:0",
 		BrowserFactory: func(context.Context) (Browser, error) {
 			calls++
 			return nil, browser.ErrBrowserUnavailable
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = server.Close() })
-	httpServer := httptest.NewServer(server.Handler())
-	t.Cleanup(httpServer.Close)
-	a := &testAPI{t: t, server: server, http: httpServer}
 	design := a.create("design", "Browser Lazy", "")
 	if calls != 0 {
 		t.Fatal("browser launched during artifact creation")
@@ -427,11 +480,14 @@ func TestDaemonStartBindsEphemeralPortAndCloses(t *testing.T) {
 	if server.Addr() == "127.0.0.1:0" {
 		t.Fatal("server did not bind an ephemeral port")
 	}
-	response, err := http.Get(server.URL() + "/api/health")
+	response, err := http.Get(server.URL() + "/healthz")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("/healthz status = %d, want 200", response.StatusCode)
+	}
 	cancel()
 	select {
 	case err := <-done:

@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { buildContentFileUrl, updateContentBaseVersion } from '../api/client';
+import { ARTIFACT_IFRAME_SANDBOX, type ArtifactRecord, type CommentRecord } from '../editors/types';
 import { contrastRatio, evaluateContrast, parseColor } from './contrast';
 import { formatCommentsForAgent } from './comments';
 import { useStudioStore } from '../store/studioStore';
-import type { ArtifactRecord, CommentRecord } from '../editors/types';
 
 const artifact: ArtifactRecord = {
   id: 'design-1',
@@ -121,5 +122,37 @@ describe('studio store transitions', () => {
     expect(document.documentElement.classList.contains('theme-light')).toBe(true);
     useStudioStore.getState().toggleTheme();
     expect(useStudioStore.getState().theme).toBe('dark');
+  });
+
+  it('builds isolated content URLs and advances version URLs on version.created', () => {
+    expect(ARTIFACT_IFRAME_SANDBOX).not.toContain('allow-same-origin');
+    expect(ARTIFACT_IFRAME_SANDBOX).toContain('allow-scripts');
+
+    const base = 'http://localhost:4810/c/1900000000.abcdef0123456789abcdef0123456789/design-1/v1/';
+    expect(buildContentFileUrl(base, 'project/home.dc.html')).toBe(`${base}project/home.dc.html`);
+    expect(buildContentFileUrl(base, 'project/home.dc.html', { bridge: true })).toBe(`${base}project/home.dc.html?studio_bridge=1`);
+    expect(buildContentFileUrl('', 'index.html')).toBe('');
+    expect(updateContentBaseVersion(base, 4)).toBe('http://localhost:4810/c/1900000000.abcdef0123456789abcdef0123456789/design-1/v4/');
+
+    useStudioStore.setState({
+      activeArtifactId: artifact.id,
+      activeArtifact: { ...artifact, currentVersion: 1 },
+      contentBaseUrl: base,
+      contentVersion: 1,
+      contentExpiresAt: Date.now() + 10 * 60 * 60 * 1000,
+      revision: 0,
+    });
+    useStudioStore.getState().applySocketEvent({
+      type: 'version.created',
+      artifactId: artifact.id,
+      payload: {
+        artifact: { ...artifact, currentVersion: 2 },
+        version: { number: 2 },
+      },
+      timestamp: 10,
+    });
+    expect(useStudioStore.getState().contentBaseUrl).toContain('/design-1/v2/');
+    expect(useStudioStore.getState().contentVersion).toBe(2);
+    expect(useStudioStore.getState().revision).toBe(1);
   });
 });

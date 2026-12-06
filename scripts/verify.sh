@@ -5,11 +5,17 @@ export PATH="/opt/homebrew/bin:/usr/local/go/bin:$HOME/go/bin:$PATH"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-echo "==> [1/5] Go vet & unit/integration tests"
+echo "==> [1/6] Go vet & unit/integration tests"
+UNFORMATTED=$(gofmt -l ./cmd ./internal ./scripts)
+if [ -n "$UNFORMATTED" ]; then
+  echo "FAIL: gofmt needed for:" >&2
+  echo "$UNFORMATTED" >&2
+  exit 1
+fi
 go vet ./...
 go test -race -count=1 ./...
 
-echo "==> [2/5] Frontend typecheck, unit tests & production build"
+echo "==> [2/6] Frontend typecheck, unit tests & production build"
 if [ -f web/package.json ]; then
   npm --prefix web run typecheck
   npm --prefix web run test
@@ -18,11 +24,11 @@ if [ -f web/package.json ]; then
   cp -R web/dist/* internal/webui/dist/
 fi
 
-echo "==> [3/5] Single-binary Go build (with embedded web UI)"
+echo "==> [3/6] Single-binary Go build (with embedded web UI)"
 mkdir -p bin
 go build -o bin/studio ./cmd/studio
 
-echo "==> [4/5] Single-binary E2E smoke test"
+echo "==> [4/6] Single-binary E2E smoke test"
 SMOKE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/agent-studio-smoke.XXXXXX")
 SMOKE_HOME=$(cd "$SMOKE_HOME" && pwd -P)
 SMOKE_PID=""
@@ -74,9 +80,14 @@ fi
 
 DAEMON_URL=$(jq -er '.url | select(test("^https?://"))' "$SMOKE_HOME/daemon.json")
 DAEMON_ADDR=$(jq -er '.addr | select(length > 0)' "$SMOKE_HOME/daemon.json")
+SMOKE_TOKEN=$(tr -d '\r\n' <"$SMOKE_HOME/token")
+if [ -z "$SMOKE_TOKEN" ]; then
+  echo "FAIL: smoke daemon did not write <home>/token" >&2
+  exit 1
+fi
 READY=0
 for ((attempt = 0; attempt < 100; attempt++)); do
-  if curl -fsS "$DAEMON_URL/api/health" 2>/dev/null | jq -e '.ok == true' >/dev/null; then
+  if curl -fsS "$DAEMON_URL/healthz" 2>/dev/null | jq -e '.ok == true' >/dev/null; then
     READY=1
     break
   fi
@@ -86,6 +97,7 @@ if [ "$READY" -ne 1 ]; then
   echo "FAIL: smoke daemon health endpoint did not become ready" >&2
   exit 1
 fi
+curl -fsS -H "Authorization: Bearer $SMOKE_TOKEN" "$DAEMON_URL/api/health" | jq -e '.ok == true and .mode == "local"' >/dev/null
 
 UI_FILE="$SMOKE_HOME/ui.html"
 curl -fsS "$DAEMON_URL/" -o "$UI_FILE"
@@ -174,7 +186,7 @@ if [ -e "$SMOKE_HOME/daemon.json" ]; then
   exit 1
 fi
 
-echo "==> [5/5] Executable invariants & prose budget check"
+echo "==> [5/6] Executable invariants & prose budget check"
 if grep -n "useState" web/packages/canvas-engine/CanvasViewport.tsx >/dev/null; then
   echo "FAIL: CanvasViewport.tsx must not use React useState in the render loop" >&2
   exit 1
@@ -200,5 +212,25 @@ if [ "$SKILL_BYTES" -gt 600 ]; then
   echo "FAIL: skills/studio/SKILL.md exceeds 600 bytes ($SKILL_BYTES bytes). Keep the skill schema-driven and lean."
   exit 1
 fi
+
+echo "==> [6/6] Platform v2 slice acceptance scripts"
+# One entry per accepted slice; the lead appends each slice once it passes review.
+ACCEPTANCE_SCRIPTS=(
+  s1-versioning.sh
+  s2-auth-isolation.sh
+)
+for script in "${ACCEPTANCE_SCRIPTS[@]}"; do
+  echo "--> scripts/acceptance/$script"
+  ACC_LOG=$(mktemp "${TMPDIR:-/tmp}/agent-studio-acceptance.XXXXXX")
+  if ! "./scripts/acceptance/$script" >"$ACC_LOG" 2>&1; then
+    grep -v '^[0-9]\{4\}/[0-9][0-9]/[0-9][0-9] ' "$ACC_LOG" | tail -n 40 >&2
+    rm -f "$ACC_LOG"
+    echo "FAIL: scripts/acceptance/$script" >&2
+    exit 1
+  fi
+  grep -E '^PASS ' "$ACC_LOG" || true
+  tail -n 1 "$ACC_LOG"
+  rm -f "$ACC_LOG"
+done
 
 echo "ALL CHECKS PASSED (AGENTS.md = ${AGENTS_BYTES} bytes, studio skill = ${SKILL_BYTES} bytes)"

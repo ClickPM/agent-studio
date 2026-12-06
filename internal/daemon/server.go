@@ -1,11 +1,13 @@
-// Package daemon implements Agent Studio's local HTTP, WebSocket, versioned
-// persistence, browser-rendering, and export service.
+// Package daemon implements Agent Studio's local/remote HTTP, WebSocket,
+// authentication, content-origin isolation, versioned persistence,
+// browser-rendering, and export service.
 package daemon
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agent-studio/studio/internal/auth"
 	"github.com/agent-studio/studio/internal/blobstore"
 	"github.com/agent-studio/studio/internal/browser"
 	"github.com/agent-studio/studio/internal/exporters"
@@ -26,6 +29,11 @@ import (
 
 const Version = "0.1.0"
 
+const (
+	ModeLocal  = "local"
+	ModeRemote = "remote"
+)
+
 // Browser is the complete rendering surface used by the daemon. Implementations
 // must be safe for concurrent use; the default lazyBrowser launches Chrome only
 // when one of these methods is called.
@@ -35,51 +43,133 @@ type Browser interface {
 }
 
 // Config configures a Server. Empty values select the documented defaults.
-// Browser and BrowserFactory are injectable for tests and embedders.
+// Browser, BrowserFactory, and Now are injectable for tests and embedders.
 type Config struct {
 	HomeDir        string
 	Addr           string
+	Mode           string // "local" (default) | "remote"
+	PublicURL      string // required in remote mode; auto-derived in local mode
+	ContentURL     string // required in remote mode; auto-derived in local mode
+	Now            func() time.Time
 	Browser        Browser
 	BrowserFactory func(context.Context) (Browser, error)
 }
 
-// Server owns the local daemon's resources. Handler may be used without Start,
+// Server owns the daemon's resources. Handler may be used without Start,
 // which is useful for tests and for embedding the API in another HTTP server.
 type Server struct {
 	homeDir    string
-	addr       string
+	mode       string
 	homeLock   *homeLock
 	store      *store.Store
 	blobs      *blobstore.Store
+	auth       *auth.Service
 	versioning *versioning.Service
 	registry   *registry.Registry
 	exporter   *exporters.Manager
 	browser    Browser
 
-	httpServer  *http.Server
-	handlerOnce sync.Once
-	handler     http.Handler
-	hub         *eventHub
+	explicitURLs bool
 
-	mu        sync.Mutex
-	started   bool
-	closed    bool
-	listener  net.Listener
-	closeOnce sync.Once
-	closeErr  error
+	httpServer    *http.Server
+	handlerOnce   sync.Once
+	handler       http.Handler
+	appRouter     chi.Router
+	contentRouter http.Handler
+	hub           *eventHub
+
+	renderMu       sync.Mutex
+	renderListener net.Listener
+	renderServer   *http.Server
+	renderAddr     string
+
+	mu          sync.RWMutex
+	addr        string
+	publicSpec  *auth.OriginSpec
+	contentSpec *auth.OriginSpec
+	started     bool
+	closed      bool
+	listener    net.Listener
+	readyCh     chan struct{}
+	readyOnce   sync.Once
+	closeOnce   sync.Once
+	closeErr    error
 }
 
 // New acquires the exclusive home lock, opens the studio v2 store (migrating v1
-// homes automatically), initializes versioning, and repairs stale work trees.
-// It never launches a browser.
+// homes automatically), bootstraps auth secrets, initializes versioning, and
+// repairs stale work trees. It never launches a browser.
 func New(cfg Config) (*Server, error) {
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if mode == "" {
+		mode = ModeLocal
+	}
+	if mode != ModeLocal && mode != ModeRemote {
+		return nil, fmt.Errorf("daemon: unsupported --mode %q (expected %q or %q)", cfg.Mode, ModeLocal, ModeRemote)
+	}
+
+	addr := strings.TrimSpace(cfg.Addr)
+	if addr == "" {
+		if mode == ModeRemote {
+			addr = "0.0.0.0:4810"
+		} else {
+			addr = "127.0.0.1:4810"
+		}
+	}
+
+	var pubSpec, contentSpec *auth.OriginSpec
+	explicitURLs := false
+
+	switch mode {
+	case ModeRemote:
+		if strings.TrimSpace(cfg.PublicURL) == "" {
+			return nil, errors.New("daemon: remote mode requires --public-url and --content-url")
+		}
+		if strings.TrimSpace(cfg.ContentURL) == "" {
+			return nil, errors.New("daemon: remote mode requires --content-url (distinct from --public-url)")
+		}
+		var err error
+		pubSpec, err = auth.ParseOriginURL(cfg.PublicURL)
+		if err != nil {
+			return nil, fmt.Errorf("daemon: invalid --public-url: %w", err)
+		}
+		contentSpec, err = auth.ParseOriginURL(cfg.ContentURL)
+		if err != nil {
+			return nil, fmt.Errorf("daemon: invalid --content-url: %w", err)
+		}
+		if auth.OriginsEqual(pubSpec, contentSpec) {
+			return nil, fmt.Errorf("daemon: remote mode requires distinct public and content origins (content origin %s cannot equal public origin %s)", contentSpec.Origin, pubSpec.Origin)
+		}
+		if auth.SameHostDifferentPort(pubSpec, contentSpec) {
+			log.Printf("WARNING: content origin %s shares host with public origin %s; use distinct hostnames in production", contentSpec.Origin, pubSpec.Origin)
+		}
+		explicitURLs = true
+	case ModeLocal:
+		if strings.TrimSpace(cfg.PublicURL) != "" || strings.TrimSpace(cfg.ContentURL) != "" {
+			if strings.TrimSpace(cfg.PublicURL) == "" || strings.TrimSpace(cfg.ContentURL) == "" {
+				return nil, errors.New("daemon: --public-url and --content-url must both be set when overriding local origins")
+			}
+			var err error
+			pubSpec, err = auth.ParseOriginURL(cfg.PublicURL)
+			if err != nil {
+				return nil, fmt.Errorf("daemon: invalid --public-url: %w", err)
+			}
+			contentSpec, err = auth.ParseOriginURL(cfg.ContentURL)
+			if err != nil {
+				return nil, fmt.Errorf("daemon: invalid --content-url: %w", err)
+			}
+			if auth.OriginsEqual(pubSpec, contentSpec) {
+				return nil, fmt.Errorf("daemon: content origin %s cannot equal public origin %s", contentSpec.Origin, pubSpec.Origin)
+			}
+			explicitURLs = true
+		} else {
+			pubSpec, contentSpec = deriveLocalSpecs(addr)
+		}
+	}
+
 	homeDir, err := resolveHome(cfg.HomeDir)
 	if err != nil {
 		return nil, err
-	}
-	addr := strings.TrimSpace(cfg.Addr)
-	if addr == "" {
-		addr = "127.0.0.1:4810"
 	}
 	lock, err := acquireHomeLock(homeDir)
 	if err != nil {
@@ -87,6 +177,17 @@ func New(cfg Config) (*Server, error) {
 	}
 	index, err := store.New(homeDir)
 	if err != nil {
+		_ = lock.Release()
+		return nil, err
+	}
+	authSvc, err := auth.New(auth.Config{
+		Store:   index,
+		HomeDir: homeDir,
+		Mode:    mode,
+		Now:     cfg.Now,
+	})
+	if err != nil {
+		_ = index.Close()
 		_ = lock.Release()
 		return nil, err
 	}
@@ -118,16 +219,22 @@ func New(cfg Config) (*Server, error) {
 		renderer = &lazyBrowser{factory: cfg.BrowserFactory}
 	}
 	s := &Server{
-		homeDir:    homeDir,
-		addr:       addr,
-		homeLock:   lock,
-		store:      index,
-		blobs:      blobs,
-		versioning: vers,
-		registry:   catalogue,
-		exporter:   exporters.NewManager(renderer),
-		browser:    renderer,
-		hub:        newEventHub(),
+		homeDir:      homeDir,
+		mode:         mode,
+		addr:         addr,
+		homeLock:     lock,
+		store:        index,
+		blobs:        blobs,
+		auth:         authSvc,
+		versioning:   vers,
+		registry:     catalogue,
+		exporter:     exporters.NewManager(renderer),
+		browser:      renderer,
+		explicitURLs: explicitURLs,
+		publicSpec:   pubSpec,
+		contentSpec:  contentSpec,
+		hub:          newEventHub(),
+		readyCh:      make(chan struct{}),
 	}
 	vers.SetOnCommit(s.onVersionCommit)
 	s.httpServer = &http.Server{
@@ -140,19 +247,63 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+func deriveLocalSpecs(addr string) (*auth.OriginSpec, *auth.OriginSpec) {
+	_, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || port == "" || port == "0" {
+		return nil, nil
+	}
+	pub, err1 := auth.ParseOriginURL("http://127.0.0.1:" + port)
+	content, err2 := auth.ParseOriginURL("http://localhost:" + port)
+	if err1 != nil || err2 != nil {
+		return nil, nil
+	}
+	return pub, content
+}
+
 // HomeDir returns the absolute studio home directory.
 func (s *Server) HomeDir() string { return s.homeDir }
+
+// Mode returns the deployment mode ("local" or "remote").
+func (s *Server) Mode() string { return s.mode }
+
+// Auth returns the authentication service (used by tests and embedders).
+func (s *Server) Auth() *auth.Service { return s.auth }
+
+// Started returns a channel closed once Start binds its listening socket.
+func (s *Server) Started() <-chan struct{} { return s.readyCh }
 
 // Addr returns the bound listen address. After Start it contains the actual
 // port, including when Config.Addr used :0.
 func (s *Server) Addr() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.addr
 }
 
-// URL returns the loopback URL suitable for browsers and MCP clients.
+// BindLocalAddr updates the server's active listen address and (in local mode
+// without explicit URLs) derives public/content origins from its port. This is
+// called automatically by Start and may also be called by tests embedding
+// Handler() in httptest.NewServer.
+func (s *Server) BindLocalAddr(addr string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.addr = addr
+	if s.mode == ModeLocal && !s.explicitURLs {
+		pub, content := deriveLocalSpecs(addr)
+		if pub == nil || content == nil {
+			return fmt.Errorf("daemon: cannot derive local origins from addr %q", addr)
+		}
+		s.publicSpec = pub
+		s.contentSpec = content
+	}
+	return nil
+}
+
+// URL returns the public base URL suitable for browsers, CLI, and MCP clients.
 func (s *Server) URL() string {
+	if origin := s.PublicOrigin(); origin != "" {
+		return origin
+	}
 	addr := s.Addr()
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -164,10 +315,106 @@ func (s *Server) URL() string {
 	return "http://" + net.JoinHostPort(host, port)
 }
 
-// Handler returns the chi router. It is fully functional before Start.
+// ContentURL returns the canonical content origin URL.
+func (s *Server) ContentURL() string {
+	return s.ContentOrigin()
+}
+
+// PublicOrigin returns the canonical public origin string.
+func (s *Server) PublicOrigin() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.publicSpec == nil {
+		return ""
+	}
+	return s.publicSpec.Origin
+}
+
+// ContentOrigin returns the canonical content origin string.
+func (s *Server) ContentOrigin() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.contentSpec == nil {
+		return ""
+	}
+	return s.contentSpec.Origin
+}
+
+func (s *Server) isPublicHTTPS() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.publicSpec != nil && s.publicSpec.IsHTTPS
+}
+
+func (s *Server) originSpecs() (*auth.OriginSpec, *auth.OriginSpec) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.publicSpec, s.contentSpec
+}
+
+// Handler returns the Host-routing HTTP handler. It is functional before Start
+// once origins are known (configured or bound via BindLocalAddr).
 func (s *Server) Handler() http.Handler {
-	s.handlerOnce.Do(func() { s.handler = s.routes() })
+	s.handlerOnce.Do(func() {
+		s.appRouter = s.appRoutes()
+		s.contentRouter = s.contentRoutes()
+		s.handler = http.HandlerFunc(s.dispatchHost)
+	})
 	return s.handler
+}
+
+func (s *Server) dispatchHost(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		s.healthz(w, r)
+		return
+	}
+	pub, content := s.originSpecs()
+	if pub != nil && pub.MatchesAuthority(r.Host) {
+		s.appRouter.ServeHTTP(w, r)
+		return
+	}
+	if content != nil && content.MatchesAuthority(r.Host) {
+		s.contentRouter.ServeHTTP(w, r)
+		return
+	}
+	writeError(w, http.StatusMisdirectedRequest, "misdirected_request", "unknown host")
+}
+
+// ensureRenderListener starts the internal 127.0.0.1:0 HTTP listener mounting
+// only the content router for server-side headless Chromium rendering.
+func (s *Server) ensureRenderListener() (string, error) {
+	s.renderMu.Lock()
+	defer s.renderMu.Unlock()
+	if s.renderAddr != "" {
+		return s.renderAddr, nil
+	}
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed {
+		return "", errors.New("daemon: server is closed")
+	}
+	// Ensure contentRouter is initialized.
+	_ = s.Handler()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("daemon: listen internal render listener: %w", err)
+	}
+	renderSrv := &http.Server{
+		Handler:           s.contentRouter,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+	s.renderListener = listener
+	s.renderServer = renderSrv
+	s.renderAddr = listener.Addr().String()
+	go func() {
+		if err := renderSrv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("daemon: internal render listener stopped: %v", err)
+		}
+	}()
+	return s.renderAddr, nil
 }
 
 // Start listens and serves until ctx is cancelled or the HTTP server fails.
@@ -192,8 +439,19 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.listener = listener
 	s.addr = listener.Addr().String()
+	if s.mode == ModeLocal && !s.explicitURLs {
+		pub, content := deriveLocalSpecs(s.addr)
+		s.publicSpec = pub
+		s.contentSpec = content
+	}
 	s.started = true
+	s.readyOnce.Do(func() { close(s.readyCh) })
 	s.mu.Unlock()
+
+	if _, err := s.ensureRenderListener(); err != nil {
+		_ = s.Close()
+		return err
+	}
 
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- s.httpServer.Serve(listener) }()
@@ -219,7 +477,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 }
 
-// Close releases the listener, browser, WebSocket clients, store, and home lock.
+// Close releases the listeners, browser, WebSocket clients, store, and home lock.
 // It is idempotent and safe for concurrent use.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
@@ -231,6 +489,21 @@ func (s *Server) Close() error {
 			_ = listener.Close()
 		}
 		_ = s.httpServer.Close()
+
+		s.renderMu.Lock()
+		renderListener := s.renderListener
+		renderServer := s.renderServer
+		s.renderListener = nil
+		s.renderServer = nil
+		s.renderAddr = ""
+		s.renderMu.Unlock()
+		if renderListener != nil {
+			_ = renderListener.Close()
+		}
+		if renderServer != nil {
+			_ = renderServer.Close()
+		}
+
 		s.hub.Close()
 		if closer, ok := s.browser.(interface{ Close() error }); ok {
 			s.closeErr = errors.Join(s.closeErr, closer.Close())
@@ -262,48 +535,98 @@ func resolveHome(value string) (string, error) {
 	return filepath.Clean(absolute), nil
 }
 
-func (s *Server) routes() chi.Router {
+func (s *Server) appRoutes() chi.Router {
 	r := chi.NewRouter()
 	r.Use(requestLogger)
 	r.Get("/healthz", s.healthz)
-	r.Get("/api/health", s.health)
-	r.Get("/api/types", s.listTypes)
-	r.Post("/api/types/import-claude", s.importClaudeType)
-	r.Get("/api/comments/pending", s.pendingComments)
-	r.Get("/api/artifacts", s.listArtifacts)
-	r.Post("/api/artifacts", s.createArtifact)
-	r.Get("/api/artifacts/{id}", s.getArtifact)
-	r.Patch("/api/artifacts/{id}", s.updateArtifact)
-	r.Delete("/api/artifacts/{id}", s.deleteArtifact)
-	r.Get("/api/artifacts/{id}/files", s.listFiles)
-	r.Get("/api/artifacts/{id}/file", s.getFile)
-	r.Put("/api/artifacts/{id}/file", s.putFile)
-	r.Post("/api/artifacts/{id}/dc/patch", s.patchDC)
-	r.Get("/files/{id}/*", s.serveArtifactFile)
-	r.Get("/files/{id}", s.serveArtifactFile)
-	r.Get("/api/artifacts/{id}/data", s.getData)
-	r.Put("/api/artifacts/{id}/data", s.setData)
-	r.Patch("/api/artifacts/{id}/data", s.patchData)
-	r.Delete("/api/artifacts/{id}/data", s.deleteData)
-	r.Post("/api/artifacts/{id}/data/batch", s.batchData)
-	r.Post("/api/artifacts/{id}/sheets/eval", s.evalSheet)
-	r.Post("/api/artifacts/{id}/sheets/import-csv", s.importCSV)
-	r.Get("/api/artifacts/{id}/comments", s.listComments)
-	r.Post("/api/artifacts/{id}/comments", s.addComment)
-	r.Post("/api/artifacts/{id}/comments/{commentId}/reply", s.replyComment)
-	r.Post("/api/artifacts/{id}/comments/{commentId}/resolve", s.resolveComment)
-	r.Post("/api/artifacts/{id}/check", s.checkArtifact)
-	r.Post("/api/artifacts/{id}/design-system/generate", s.generateDesignSystem)
-	r.Post("/api/artifacts/{id}/design-system/install", s.installDesignSystem)
-	r.Post("/api/artifacts/{id}/taste", s.tasteArtifact)
-	r.Post("/api/artifacts/{id}/snapshot", s.snapshotArtifact)
-	r.Post("/api/artifacts/{id}/export", s.exportArtifact)
-	r.Get("/api/artifacts/{id}/export/download", s.downloadExport)
-	r.Get("/ws", s.websocket)
+
+	// One-time login link exchange (no existing credentials required, Origin rule 1 enforced).
+	r.With(s.enforceOriginHeader).Get("/auth/login", s.authLogin)
+
+	// Paste-token browser login (exact public Origin + non-cross-site required).
+	r.With(s.requireSameOriginWrite).Post("/api/auth/session", s.createSession)
+
+	// Authenticated API, WebSocket, and MCP namespace.
+	r.Group(func(r chi.Router) {
+		r.Use(s.requireAuth)
+
+		r.Get("/api/health", s.health)
+		r.Get("/api/auth/whoami", s.whoami)
+		r.Post("/api/auth/login-links", s.createLoginLink)
+		r.Delete("/api/auth/session", s.deleteSession)
+
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAdmin)
+			r.Get("/api/tokens", s.listTokens)
+			r.Post("/api/tokens", s.createToken)
+			r.Delete("/api/tokens/*", s.revokeToken)
+		})
+
+		r.Get("/api/types", s.listTypes)
+		r.Post("/api/types/import-claude", s.importClaudeType)
+		r.Get("/api/comments/pending", s.pendingComments)
+		r.Get("/api/artifacts", s.listArtifacts)
+		r.Post("/api/artifacts", s.createArtifact)
+		r.Get("/api/artifacts/{id}", s.getArtifact)
+		r.Patch("/api/artifacts/{id}", s.updateArtifact)
+		r.Delete("/api/artifacts/{id}", s.deleteArtifact)
+		r.Get("/api/artifacts/{id}/content-url", s.getContentURL)
+		r.Get("/api/artifacts/{id}/files", s.listFiles)
+		r.Get("/api/artifacts/{id}/file", s.getFile)
+		r.Put("/api/artifacts/{id}/file", s.putFile)
+		r.Post("/api/artifacts/{id}/dc/patch", s.patchDC)
+		r.Get("/api/artifacts/{id}/data", s.getData)
+		r.Put("/api/artifacts/{id}/data", s.setData)
+		r.Patch("/api/artifacts/{id}/data", s.patchData)
+		r.Delete("/api/artifacts/{id}/data", s.deleteData)
+		r.Post("/api/artifacts/{id}/data/batch", s.batchData)
+		r.Post("/api/artifacts/{id}/sheets/eval", s.evalSheet)
+		r.Post("/api/artifacts/{id}/sheets/import-csv", s.importCSV)
+		r.Get("/api/artifacts/{id}/comments", s.listComments)
+		r.Post("/api/artifacts/{id}/comments", s.addComment)
+		r.Post("/api/artifacts/{id}/comments/{commentId}/reply", s.replyComment)
+		r.Post("/api/artifacts/{id}/comments/{commentId}/resolve", s.resolveComment)
+		r.Post("/api/artifacts/{id}/check", s.checkArtifact)
+		r.Post("/api/artifacts/{id}/design-system/generate", s.generateDesignSystem)
+		r.Post("/api/artifacts/{id}/design-system/install", s.installDesignSystem)
+		r.Post("/api/artifacts/{id}/taste", s.tasteArtifact)
+		r.Post("/api/artifacts/{id}/snapshot", s.snapshotArtifact)
+		r.Post("/api/artifacts/{id}/export", s.exportArtifact)
+		r.Get("/api/artifacts/{id}/export/download", s.downloadExport)
+		r.HandleFunc("/api/*", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusNotFound, "not_found", "API route not found")
+		})
+		r.HandleFunc("/api", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusNotFound, "not_found", "API route not found")
+		})
+
+		r.Get("/ws", s.websocket)
+
+		// Streamable HTTP MCP is implemented in S4; protect the path now so it
+		// can never be reached without a valid bearer token.
+		r.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusNotFound, "not_found", "MCP HTTP route not found")
+		})
+		r.HandleFunc("/mcp/*", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusNotFound, "not_found", "MCP HTTP route not found")
+		})
+	})
+
+	// App host never serves artifact content bytes (/files/* or /c/* or /__studio/*).
+	notFoundHandler := func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "route not found")
+	}
+	r.HandleFunc("/files", notFoundHandler)
+	r.HandleFunc("/files/*", notFoundHandler)
+	r.HandleFunc("/c", notFoundHandler)
+	r.HandleFunc("/c/*", notFoundHandler)
+	r.HandleFunc("/__studio", notFoundHandler)
+	r.HandleFunc("/__studio/*", notFoundHandler)
+
 	r.Get("/*", s.serveUI)
 	r.Head("/*", s.serveUI)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
 			writeError(w, http.StatusNotFound, "not_found", "API route not found")
 			return
 		}

@@ -32,8 +32,9 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"version":       Version,
-		"home":          s.homeDir,
-		"addr":          s.Addr(),
+		"mode":          s.Mode(),
+		"publicUrl":     s.PublicOrigin(),
+		"contentUrl":    s.ContentOrigin(),
 		"schemaVersion": store.SchemaVersion,
 	})
 }
@@ -212,7 +213,7 @@ func (s *Server) createArtifact(w http.ResponseWriter, r *http.Request) {
 	changes := sortedChanges(merged)
 	res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
 		Kind:      "create",
-		Principal: principalFromRequest(r, body.SessionID),
+		Principal: versioningPrincipal(r, body.SessionID),
 		Create: &versioning.CreateSpec{
 			ProjectID: body.Project,
 			Type:      body.Type,
@@ -349,7 +350,7 @@ func (s *Server) patchDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	principal := principalFromRequest(r, "")
+	principal := versioningPrincipal(r, "")
 	var patched string
 	res, err := s.retryCommit(r.Context(), artifact.ID, nil, func(head int) (*versioning.CommitRequest, error) {
 		data, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, body.Path)
@@ -472,7 +473,7 @@ func (s *Server) setData(w http.ResponseWriter, r *http.Request) {
 		ArtifactID:  artifact.ID,
 		BaseVersion: body.BaseVersion,
 		Kind:        "data",
-		Principal:   principalFromRequest(r, ""),
+		Principal:   versioningPrincipal(r, ""),
 		Changes:     []versioning.Change{{Path: change.Path, Content: change.Content}},
 	})
 	if err != nil {
@@ -505,7 +506,7 @@ func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	principal := principalFromRequest(r, "")
+	principal := versioningPrincipal(r, "")
 	res, err := s.retryCommit(r.Context(), artifact.ID, body.BaseVersion, func(head int) (*versioning.CommitRequest, error) {
 		data, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, rel)
 		if err != nil {
@@ -542,7 +543,7 @@ func (s *Server) deleteData(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	principal := principalFromRequest(r, "")
+	principal := versioningPrincipal(r, "")
 	res, err := s.retryCommit(r.Context(), artifact.ID, nil, func(head int) (*versioning.CommitRequest, error) {
 		_, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, rel)
 		exists := err == nil
@@ -591,7 +592,7 @@ func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": artifact.CurrentVersion})
 		return
 	}
-	principal := principalFromRequest(r, "")
+	principal := versioningPrincipal(r, "")
 	res, err := s.retryCommit(r.Context(), artifact.ID, body.BaseVersion, func(head int) (*versioning.CommitRequest, error) {
 		readCurrent := func(p string) ([]byte, bool, error) {
 			data, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, p)
@@ -702,7 +703,7 @@ func (s *Server) importCSV(w http.ResponseWriter, r *http.Request) {
 	res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
 		ArtifactID: artifact.ID,
 		Kind:       "csv_import",
-		Principal:  principalFromRequest(r, ""),
+		Principal:  versioningPrincipal(r, ""),
 		Changes:    []versioning.Change{{Path: "sheet/sheet.json", Content: sheet}},
 	})
 	if err != nil {
@@ -770,10 +771,10 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
+	principal := versioningPrincipal(r, "")
 	if body.Author == "" {
-		body.Author = "user"
+		body.Author = defaultCommentAuthor(principal)
 	}
-	principal := principalFromRequest(r, "")
 	var comment *types.Comment
 	if body.ParentID != "" {
 		parent, err := s.store.GetComment(body.ParentID)
@@ -833,10 +834,10 @@ func (s *Server) replyComment(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
+	principal := versioningPrincipal(r, "")
 	if body.Author == "" {
-		body.Author = "user"
+		body.Author = defaultCommentAuthor(principal)
 	}
-	principal := principalFromRequest(r, "")
 	comment, err := s.store.ReplyComment(parent.ID, body.Author, body.Body, body.Anchor, principal.Actor, principal.TokenName)
 	if err != nil {
 		writeServiceError(w, err)
@@ -918,7 +919,7 @@ func (s *Server) generateDesignSystem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_artifact_type", "artifact is not a design-system")
 		return
 	}
-	principal := principalFromRequest(r, "")
+	principal := versioningPrincipal(r, "")
 	res, err := s.retryCommit(r.Context(), artifact.ID, nil, func(head int) (*versioning.CommitRequest, error) {
 		tokensJSON, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, "project/tokens.json")
 		if err != nil {
@@ -1020,7 +1021,7 @@ func (s *Server) commitInstallDesignSystem(ctx context.Context, r *http.Request,
 		ArtifactID:  targetID,
 		BaseVersion: baseVersion,
 		Kind:        "ds_install",
-		Principal:   principalFromRequest(r, ""),
+		Principal:   versioningPrincipal(r, ""),
 		Changes:     changes,
 		Metadata: &versioning.MetadataUpdate{
 			DesignSystemID:      &dsIDCopy,
@@ -1110,6 +1111,19 @@ func collectDirectoryChanges(root string) ([]versioning.Change, error) {
 	}
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	return changes, nil
+}
+
+func defaultCommentAuthor(p versioning.Principal) string {
+	if p.Actor == "user" {
+		return "user"
+	}
+	if p.AgentLabel != "" {
+		return p.AgentLabel
+	}
+	if p.TokenName != "" {
+		return p.TokenName
+	}
+	return "agent"
 }
 
 func sortedChanges(byPath map[string]versioning.Change) []versioning.Change {

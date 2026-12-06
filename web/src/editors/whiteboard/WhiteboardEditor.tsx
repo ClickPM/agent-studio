@@ -328,7 +328,7 @@ export function WhiteboardEditor({ artifact, comments, revision, api }: EditorPr
               <IconButton label="Undo" onClick={() => void undo()} disabled={!historyRef.current.past.length}><Undo2 size={17} aria-hidden="true" /></IconButton>
               <IconButton label="Redo" onClick={() => void redo()} disabled={!historyRef.current.future.length}><Redo2 size={17} aria-hidden="true" /></IconButton>
               <IconButton label="Delete selected" onClick={() => void deleteSelected()} disabled={!selectedIds.length}><Trash2 size={16} aria-hidden="true" /></IconButton>
-              <IconButton label="Export SVG" onClick={() => void api.exportArtifact('svg').then((result) => { window.location.href = result.downloadUrl ?? api.fileUrl(result.path); }).catch((cause: unknown) => setError(String(cause)))}><Download size={16} aria-hidden="true" /></IconButton>
+              <IconButton label="Export SVG" onClick={() => void api.exportArtifact('svg').then((result) => { if (result.downloadUrl) window.location.href = result.downloadUrl; }).catch((cause: unknown) => setError(String(cause)))}><Download size={16} aria-hidden="true" /></IconButton>
             </>
           )}
         />
@@ -347,7 +347,7 @@ export function WhiteboardEditor({ artifact, comments, revision, api }: EditorPr
         <div className="canvas-hint">Every gesture is committed to <code>db/board/items.json</code> · Delete removes selection</div>
       </div>
       <aside className="whiteboard-export-rail">
-        <Button variant="secondary" size="sm" onClick={() => void api.exportArtifact('png').then((result) => { window.location.href = result.downloadUrl ?? api.fileUrl(result.path); }).catch((cause: unknown) => setError(String(cause)))}>PNG</Button>
+        <Button variant="secondary" size="sm" onClick={() => void api.exportArtifact('png').then((result) => { if (result.downloadUrl) window.location.href = result.downloadUrl; }).catch((cause: unknown) => setError(String(cause)))}>PNG</Button>
         <Button variant="ghost" size="sm" className={cx(tool === 'select' && 'is-active')} onClick={() => setTool('select')}>Select</Button>
       </aside>
     </div>

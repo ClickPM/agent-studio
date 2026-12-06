@@ -23,7 +23,7 @@ import (
 )
 
 var testPrincipal = versioning.Principal{
-	TokenName:  "anonymous",
+	TokenName:  "local",
 	Actor:      "user",
 	AgentLabel: "test-agent/1.0",
 }

@@ -13,7 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { EditorProps } from '../types';
+import { ARTIFACT_IFRAME_SANDBOX, type EditorProps } from '../types';
 import {
   computeDatasetKPIs,
   datasetFileName,
@@ -283,7 +283,9 @@ export function DataEditor({ artifact, revision, theme, api, onOpenExport, onRun
         </div>
       ) : workspaceTab === 'dashboard' ? (
         <div className="min-h-0 flex-1 bg-[var(--studio-surface-2)] p-3">
-          <iframe title="Dashboard preview" src={api.fileUrl('project/dashboard.html')} className="h-full w-full rounded-lg border border-[var(--studio-border)] bg-white" />
+          {api.fileUrl('project/dashboard.html') ? (
+            <iframe title="Dashboard preview" src={api.fileUrl('project/dashboard.html')} sandbox={ARTIFACT_IFRAME_SANDBOX} className="h-full w-full rounded-lg border border-[var(--studio-border)] bg-white" />
+          ) : null}
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto">

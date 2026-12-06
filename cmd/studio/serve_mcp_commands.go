@@ -18,31 +18,49 @@ import (
 
 func newServeCommand(options *globalOptions) *cobra.Command {
 	var open bool
+	var mode, publicURL, contentURL string
 	command := &cobra.Command{
-		Use: "serve", Short: "Start the local HTTP/WebSocket daemon", Args: cobra.NoArgs,
+		Use: "serve", Short: "Start the HTTP/WebSocket daemon", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			service, err := daemon.New(daemon.Config{HomeDir: options.home, Addr: options.addr})
+			listenAddr := options.addr
+			if strings.EqualFold(strings.TrimSpace(mode), daemon.ModeRemote) && !cmd.Flags().Changed("addr") {
+				listenAddr = "0.0.0.0:4810"
+			}
+			service, err := daemon.New(daemon.Config{
+				HomeDir:    options.home,
+				Addr:       listenAddr,
+				Mode:       mode,
+				PublicURL:  publicURL,
+				ContentURL: contentURL,
+			})
 			if err != nil {
 				return err
 			}
 			defer service.Close()
-			errors := make(chan error, 1)
-			go func() { errors <- service.Start(cmd.Context()) }()
-			actual, err := waitForListenAddr(cmd.Context(), service, options.addr)
+			serveErrors := make(chan error, 1)
+			go func() { serveErrors <- service.Start(cmd.Context()) }()
+			actual, err := waitForDaemonReady(cmd.Context(), service, listenAddr, serveErrors)
 			if err != nil {
 				return err
 			}
 			metadata := map[string]any{
-				"addr": actual, "pid": os.Getpid(), "url": service.URL(),
-				"version": daemon.Version, "home": service.HomeDir(),
+				"url":        service.URL(),
+				"contentUrl": service.ContentURL(),
+				"addr":       actual,
+				"pid":        os.Getpid(),
+				"mode":       service.Mode(),
+				"version":    daemon.Version,
 			}
 			metadataPath := filepath.Join(service.HomeDir(), "daemon.json")
-			if err := writeJSONFile(metadataPath, metadata); err != nil {
+			if err := writeJSONFileAtomic(metadataPath, metadata); err != nil {
 				return err
 			}
 			defer removeDaemonMetadata(metadataPath, os.Getpid())
-			fmt.Fprintf(cmd.ErrOrStderr(), "Agent Studio listening on %s\n", service.URL())
-			if open {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Agent Studio (%s) listening on %s (content: %s)\n", service.Mode(), service.URL(), service.ContentURL())
+			if service.Mode() == daemon.ModeRemote {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Issue per-agent tokens with: studio token create <name> --role agent\n")
+			}
+			if open && service.Mode() == daemon.ModeLocal {
 				if err := openCommandBrowser(service.URL()); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "could not open system browser:", err)
 				}
@@ -50,12 +68,15 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 			select {
 			case <-cmd.Context().Done():
 				return nil
-			case err := <-errors:
+			case err := <-serveErrors:
 				return err
 			}
 		},
 	}
 	command.Flags().BoolVar(&open, "open", false, "open the workbench in the system browser")
+	command.Flags().StringVar(&mode, "mode", daemon.ModeLocal, "deployment mode: local or remote")
+	command.Flags().StringVar(&publicURL, "public-url", "", "public workbench/API origin URL (required in remote mode)")
+	command.Flags().StringVar(&contentURL, "content-url", "", "isolated content origin URL (required in remote mode)")
 	return command
 }
 
@@ -73,24 +94,71 @@ func newMCPCommand(options *globalOptions) *cobra.Command {
 	}
 }
 
-func waitForListenAddr(ctx context.Context, service *daemon.Server, configured string) (string, error) {
+func waitForDaemonReady(ctx context.Context, service *daemon.Server, configured string, serveErrors <-chan error) (string, error) {
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		addr := service.Addr()
-		if !strings.HasSuffix(configured, ":0") || (addr != "" && !strings.HasSuffix(addr, ":0")) {
-			return addr, nil
+	select {
+	case <-service.Started():
+		return service.Addr(), nil
+	case err := <-serveErrors:
+		if err != nil {
+			return "", err
 		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-deadline.C:
-			return "", fmt.Errorf("daemon did not bind a listen address")
-		case <-ticker.C:
-		}
+		return "", fmt.Errorf("daemon exited before listening on %s", configured)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-deadline.C:
+		return "", fmt.Errorf("daemon did not bind a listen address")
 	}
+}
+
+func waitForListenAddr(ctx context.Context, service *daemon.Server, configured string) (string, error) {
+	return waitForDaemonReady(ctx, service, configured, nil)
+}
+
+func writeJSONFileAtomic(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".studio-meta-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	closed := false
+	committed := false
+	defer func() {
+		if !closed {
+			_ = tmp.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o644); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	closed = true
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func removeDaemonMetadata(path string, pid int) {
@@ -108,13 +176,17 @@ func removeDaemonMetadata(path string, pid int) {
 
 func openCommandBrowser(target string) error {
 	var command *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		command = exec.Command("open", target)
-	case "windows":
-		command = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
-	default:
-		command = exec.Command("xdg-open", target)
+	if custom := strings.TrimSpace(os.Getenv("STUDIO_OPENER")); custom != "" {
+		command = exec.Command(custom, target)
+	} else {
+		switch runtime.GOOS {
+		case "darwin":
+			command = exec.Command("open", target)
+		case "windows":
+			command = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+		default:
+			command = exec.Command("xdg-open", target)
+		}
 	}
 	return command.Run()
 }

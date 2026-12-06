@@ -68,6 +68,9 @@ func newMCPTestService(t *testing.T) *Server {
 	t.Cleanup(func() { _ = daemonServer.Close() })
 	httpServer := httptest.NewServer(daemonServer.Handler())
 	t.Cleanup(httpServer.Close)
+	if err := daemonServer.BindLocalAddr(httpServer.Listener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
 	service, err := New(Config{HomeDir: home, Addr: strings.TrimPrefix(httpServer.URL, "http://"), DaemonURL: httpServer.URL})
 	if err != nil {
 		t.Fatal(err)
@@ -314,13 +317,25 @@ func TestMCPOpenPreferEmbeddedAndSystemBrowser(t *testing.T) {
 	var openCalls int32
 	var starterCalls int32
 	home := t.TempDir()
+	const testToken = "ast_mcp_open_test_token"
+	if err := os.WriteFile(filepath.Join(home, "token"), []byte(testToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	const id = "artifact-open-test"
 	daemonServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/health":
+			if r.Header.Get("Authorization") != "Bearer "+testToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			atomic.AddInt32(&healthCalls, 1)
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "home": home})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case r.URL.Path == "/api/artifacts/"+id:
+			if r.Header.Get("Authorization") != "Bearer "+testToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"artifact": map[string]any{"id": id}})
 		case strings.HasPrefix(r.URL.Path, "/a/"):
 			atomic.AddInt32(&viewCalls, 1)
@@ -375,6 +390,9 @@ func TestMCPTasteSnapshotAndExportUseRealServices(t *testing.T) {
 	defer daemonServer.Close()
 	httpServer := httptest.NewServer(daemonServer.Handler())
 	defer httpServer.Close()
+	if err := daemonServer.BindLocalAddr(httpServer.Listener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
 	service, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0", DaemonURL: httpServer.URL, Browser: renderer})
 	if err != nil {
 		t.Fatal(err)

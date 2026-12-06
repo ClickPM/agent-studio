@@ -68,7 +68,12 @@ trap acc_cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# acc_build rebuilds the workbench bundle and syncs it into internal/webui/dist
+# (the go:embed source, same steps as verify.sh) so the binary never embeds a
+# stale UI; both dist directories are gitignored.
 acc_build() {
+  (cd "$ACC_ROOT" && npm --prefix web run build >"$ACC_TMP/web-build.log" 2>&1) || { cat "$ACC_TMP/web-build.log" >&2; acc_fail "web build failed"; }
+  (cd "$ACC_ROOT" && rm -rf internal/webui/dist/* && cp -R web/dist/* internal/webui/dist/) || acc_fail "web bundle sync failed"
   (cd "$ACC_ROOT" && go build -o "$ACC_BIN" ./cmd/studio)
 }
 

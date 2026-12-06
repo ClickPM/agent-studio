@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronLeft, Download, MessageSquare, Moon, Sun, Wifi, WifiOff } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronLeft, Download, LogOut, MessageSquare, Moon, Sun, Wifi, WifiOff } from 'lucide-react';
 import { useStudioStore } from '../store/studioStore';
 import { Badge, Button, IconButton, Spinner, cx } from './ui';
 
-export function WorkspaceTopBar({ onBack }: { onBack: () => void }) {
+export function WorkspaceTopBar({ onBack, onLogout }: { onBack: () => void; onLogout?: () => void }) {
   const store = useStudioStore();
   const artifact = store.activeArtifact;
   const [title, setTitle] = useState(artifact?.title ?? '');
@@ -79,6 +79,11 @@ export function WorkspaceTopBar({ onBack }: { onBack: () => void }) {
         <IconButton label={`Switch to ${store.theme === 'dark' ? 'light' : 'dark'} theme`} onClick={store.toggleTheme}>
           {store.theme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
         </IconButton>
+        {onLogout ? (
+          <IconButton data-testid="logout" label="Sign out" onClick={onLogout}>
+            <LogOut size={16} aria-hidden="true" />
+          </IconButton>
+        ) : null}
       </div>
     </header>
   );

@@ -4,7 +4,7 @@ import { CanvasViewport, type ArtboardNode, type CanvasCommitPatch, type CanvasS
 import { parseHole, type PathHole } from '../../../packages/dc-runtime';
 import { studioClient } from '../../api/client';
 import { useStudioStore } from '../../store/studioStore';
-import type { ArtifactRecord, EditorProps } from '../types';
+import { ARTIFACT_IFRAME_SANDBOX, type ArtifactRecord, type EditorProps } from '../types';
 import { CanvasToolbar } from '../../shell/CanvasToolbar';
 import { Badge, Button, Field, IconButton, Spinner, cx } from '../../shell/ui';
 
@@ -233,20 +233,12 @@ export function DesignEditor(props: EditorProps) {
   useEffect(() => {
     if (!prototypeArtboard) return;
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== prototypeFrameRef.current?.contentWindow) return;
-      const data = event.data as { type?: string; target?: string } | undefined;
+      const frameWindow = prototypeFrameRef.current?.contentWindow;
+      if (!frameWindow || event.source !== frameWindow) return;
+      const data = event.data as { type?: string; target?: string; fromBridge?: boolean } | undefined;
       if (data?.type !== 'dc:goto' || !data.target) return;
-      const frameDocument = prototypeFrameRef.current?.contentDocument;
-      if (!frameDocument) return;
-      const candidates = [...frameDocument.querySelectorAll<HTMLElement>('[data-artboard], [id]')];
-      const target = candidates.find((element) => element.dataset.artboard === data.target || element.id === data.target);
-      if (target) {
-        for (const element of frameDocument.querySelectorAll<HTMLElement>('[data-artboard]')) {
-          if (element !== target) element.hidden = true;
-        }
-        target.hidden = false;
-        target.style.display = '';
-        target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      if (!data.fromBridge) {
+        frameWindow.postMessage({ type: 'studio:goto', target: data.target }, '*');
         return;
       }
       const board = sceneRef.current.artboards.find((item) => item.id === data.target || item.title.toLowerCase() === data.target!.toLowerCase() || item.file.split('/').pop()?.replace(/\.dc\.html$/, '') === data.target);
@@ -477,7 +469,7 @@ export function DesignEditor(props: EditorProps) {
           ref={viewportRef}
           scene={visibleScene}
           tool={tool}
-          artboardUrl={(board) => `${api.fileUrl(board.file)}?v=${revision}`}
+          artboardUrl={(board) => api.fileUrl(board.file)}
           onFocusArtboard={(board) => setSelectedArtboardId(board.id)}
           onPlayArtboard={(board) => setPrototypeId(board.id)}
           onSelectionChange={(ids) => {
@@ -577,12 +569,14 @@ export function DesignEditor(props: EditorProps) {
             </div>
           </header>
           <div className="prototype-stage">
-            <iframe
-              ref={prototypeFrameRef}
-              title={`${prototypeArtboard.title} prototype`}
-              src={`${api.fileUrl(prototypeArtboard.file)}?v=${revision}`}
-              sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
-            />
+            {api.fileUrl(prototypeArtboard.file, { bridge: true }) ? (
+              <iframe
+                ref={prototypeFrameRef}
+                title={`${prototypeArtboard.title} prototype`}
+                src={api.fileUrl(prototypeArtboard.file, { bridge: true })}
+                sandbox={ARTIFACT_IFRAME_SANDBOX}
+              />
+            ) : null}
           </div>
           <footer className="prototype-footer">Interactive <code>data-goto</code> transitions are enabled. Press Esc to exit.</footer>
         </div>

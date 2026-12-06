@@ -125,7 +125,7 @@ func TestStoreArtifactMetadataCommentsAndPending(t *testing.T) {
 		ArtifactID: artID,
 		Author:     "user",
 		Actor:      "user",
-		TokenName:  "anonymous",
+		TokenName:  "local",
 		Body:       "Move this",
 		Anchor:     anchor,
 	})
@@ -143,7 +143,7 @@ func TestStoreArtifactMetadataCommentsAndPending(t *testing.T) {
 		t.Fatalf("anchor roundtrip: %+v", loaded.Anchor)
 	}
 
-	reply, err := s.ReplyComment(comment.ID, "pi", "On it", nil, "user", "anonymous")
+	reply, err := s.ReplyComment(comment.ID, "pi", "On it", nil, "user", "local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,14 +366,14 @@ func seedArtifact(t *testing.T, s *store.Store, projectID string, typeID types.A
 	err := s.WithTx(context.Background(), func(tx *sql.Tx) error {
 		if _, err := tx.Exec(
 			`INSERT INTO artifacts (id, project_id, type, title, current_version, materialized_version, created_by, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, 1, 1, 'anonymous', ?, ?)`,
+			 VALUES (?, ?, ?, ?, 1, 1, 'local', ?, ?)`,
 			id, projectID, string(typeID), title, now, now,
 		); err != nil {
 			return err
 		}
 		_, err := tx.Exec(
 			`INSERT INTO versions (id, artifact_id, number, kind, message, actor, token_name, agent_label, mcp_session_id, file_count, total_bytes, created_at)
-			 VALUES (?, ?, 1, 'create', '', 'user', 'anonymous', '', ?, 0, 0, ?)`,
+			 VALUES (?, ?, 1, 'create', '', 'user', 'local', '', ?, 0, 0, ?)`,
 			uuid.NewString(), id, sessionID, now,
 		)
 		return err

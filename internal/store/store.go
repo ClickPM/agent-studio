@@ -588,8 +588,8 @@ func (s *Store) AddComment(comment *types.Comment) (*types.Comment, error) {
 			comment.Actor = "agent"
 		}
 	}
-	if comment.TokenName == "" {
-		comment.TokenName = "anonymous"
+	if strings.TrimSpace(comment.TokenName) == "" {
+		return nil, errors.New("store: comment token_name is required")
 	}
 	if comment.Status == "" {
 		comment.Status = "open"

@@ -457,3 +457,75 @@ func TestErrorCountFromResult(t *testing.T) {
 		})
 	}
 }
+
+func TestCLITokenCommandsLoginAndTokenPriority(t *testing.T) {
+	home := t.TempDir()
+	addr, _ := startCLITestDaemon(t, home)
+
+	// studio token create (with slash in name)
+	out, err := executeCLI(t, home, addr, "token", "create", "ci/runner", "--role", "agent", "--json")
+	if err != nil {
+		t.Fatalf("token create: %v\n%s", err, out)
+	}
+	var created struct {
+		Name  string `json:"name"`
+		Role  string `json:"role"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatalf("decode token create: %v\n%s", err, out)
+	}
+	if created.Name != "ci/runner" || created.Role != "agent" || !strings.HasPrefix(created.Token, "ast_") {
+		t.Fatalf("unexpected created token: %+v", created)
+	}
+
+	// studio token list
+	out, err = executeCLI(t, home, addr, "token", "list", "--json")
+	if err != nil {
+		t.Fatalf("token list: %v\n%s", err, out)
+	}
+	if strings.Contains(out, created.Token) {
+		t.Fatalf("token list leaked plaintext secret: %s", out)
+	}
+	if !strings.Contains(out, `"ci/runner"`) {
+		t.Fatalf("token list missing ci/runner: %s", out)
+	}
+
+	// --token flag authenticates as the agent token (cannot manage tokens)
+	_, err = executeCLI(t, t.TempDir(), addr, "--token", created.Token, "token", "list", "--json")
+	if err == nil || !strings.Contains(err.Error(), "admin") {
+		t.Fatalf("agent token on token list err = %v, want forbidden", err)
+	}
+
+	// --token-file authenticates as the agent token for artifact listing
+	tokFile := filepath.Join(t.TempDir(), "agent.tok")
+	if err := os.WriteFile(tokFile, []byte(created.Token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = executeCLI(t, t.TempDir(), addr, "--token-file", tokFile, "list", "--json")
+	if err != nil || !strings.Contains(out, `"artifacts"`) {
+		t.Fatalf("list with --token-file failed: err=%v out=%s", err, out)
+	}
+
+	// studio token revoke
+	out, err = executeCLI(t, home, addr, "token", "revoke", "ci/runner", "--json")
+	if err != nil || !strings.Contains(out, `"revoked": true`) {
+		t.Fatalf("token revoke failed: err=%v out=%s", err, out)
+	}
+
+	// studio login --no-open --json
+	out, err = executeCLI(t, home, addr, "login", "--no-open", "--json")
+	if err != nil {
+		t.Fatalf("login failed: %v\n%s", err, out)
+	}
+	var loginRes struct {
+		URL       string `json:"url"`
+		ExpiresAt string `json:"expiresAt"`
+	}
+	if err := json.Unmarshal([]byte(out), &loginRes); err != nil {
+		t.Fatalf("decode login: %v\n%s", err, out)
+	}
+	if !strings.HasPrefix(loginRes.URL, "http://127.0.0.1:") || !strings.Contains(loginRes.URL, "/auth/login?") || loginRes.ExpiresAt == "" {
+		t.Fatalf("unexpected login response: %+v", loginRes)
+	}
+}

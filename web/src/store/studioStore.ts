@@ -1,5 +1,13 @@
 import { create } from 'zustand';
-import { connectStudioSocket, studioClient, type StudioEvent, type StudioSocketConnection } from '../api/client';
+import {
+  connectStudioSocket,
+  StudioApiError,
+  studioClient,
+  updateContentBaseVersion,
+  type StudioEvent,
+  type StudioSocketConnection,
+  type WhoAmI,
+} from '../api/client';
 import type {
   ArtifactRecord,
   CommentAnchor,
@@ -10,12 +18,18 @@ import type {
 
 export type DrawerName = 'comments' | 'check' | 'export';
 export type ThemeMode = 'dark' | 'light';
+export type AuthState = 'unknown' | 'authenticated' | 'unauthenticated';
 
 interface StudioState {
+  authState: AuthState;
+  principal: WhoAmI | null;
   types: TypeSpecRecord[];
   artifacts: ArtifactRecord[];
   activeArtifactId: string | null;
   activeArtifact: ArtifactRecord | null;
+  contentBaseUrl: string;
+  contentVersion: number;
+  contentExpiresAt: number;
   comments: CommentRecord[];
   diagnostics: DiagnosticRecord[];
   revision: number;
@@ -29,10 +43,16 @@ interface StudioState {
   checking: boolean;
   error: string | null;
   setError: (error: string | null) => void;
+  checkAuth: () => Promise<boolean>;
+  loginWithToken: (token: string) => Promise<WhoAmI>;
+  logout: () => Promise<void>;
+  markUnauthenticated: () => void;
   initialize: () => Promise<void>;
   refreshTypes: () => Promise<void>;
   refreshArtifacts: () => Promise<void>;
   openArtifact: (id: string) => Promise<void>;
+  refreshContentUrl: (id: string, version?: number) => Promise<void>;
+  advanceContentVersion: (artifactId: string, version: number) => void;
   closeArtifact: () => void;
   createArtifact: (input: { type: string; title: string; designSystemId?: string }) => Promise<ArtifactRecord>;
   renameArtifact: (id: string, title: string) => Promise<void>;
@@ -53,6 +73,7 @@ interface StudioState {
 }
 
 let socketConnection: StudioSocketConnection | null = null;
+const CONTENT_REFRESH_MARGIN_MS = 60 * 60 * 1000;
 
 function initialTheme(): ThemeMode {
   try {
@@ -75,11 +96,31 @@ function artifactFromPayload(payload: unknown): ArtifactRecord | null {
   return null;
 }
 
+function versionFromPayload(payload: unknown): number | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const value = payload as Record<string, unknown>;
+  if (typeof value.version === 'number' && Number.isInteger(value.version) && value.version > 0) {
+    return value.version;
+  }
+  if (value.version && typeof value.version === 'object') {
+    const num = (value.version as Record<string, unknown>).number;
+    if (typeof num === 'number' && Number.isInteger(num) && num > 0) {
+      return num;
+    }
+  }
+  return null;
+}
+
 export const useStudioStore = create<StudioState>((set, get) => ({
+  authState: 'unknown',
+  principal: null,
   types: [],
   artifacts: [],
   activeArtifactId: null,
   activeArtifact: null,
+  contentBaseUrl: '',
+  contentVersion: 0,
+  contentExpiresAt: 0,
   comments: [],
   diagnostics: [],
   revision: 0,
@@ -94,6 +135,57 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   error: null,
 
   setError: (error) => set({ error }),
+
+  checkAuth: async () => {
+    try {
+      const principal = await studioClient.whoami();
+      set({ authState: 'authenticated', principal, error: null });
+      return true;
+    } catch (cause) {
+      if (cause instanceof StudioApiError && cause.status === 401) {
+        get().markUnauthenticated();
+        return false;
+      }
+      set({ authState: 'unauthenticated', principal: null, ready: false });
+      return false;
+    }
+  },
+
+  loginWithToken: async (token) => {
+    const principal = await studioClient.createSession(token);
+    set({ authState: 'authenticated', principal, error: null });
+    return principal;
+  },
+
+  logout: async () => {
+    try {
+      await studioClient.deleteSession();
+    } catch {
+      // Clear local session state even if the server already invalidated the cookie.
+    }
+    get().markUnauthenticated();
+  },
+
+  markUnauthenticated: () => {
+    get().disconnectWS();
+    set({
+      authState: 'unauthenticated',
+      principal: null,
+      ready: false,
+      loading: false,
+      activeArtifactId: null,
+      activeArtifact: null,
+      contentBaseUrl: '',
+      contentVersion: 0,
+      contentExpiresAt: 0,
+      comments: [],
+      diagnostics: [],
+      revision: 0,
+      commentsOpen: false,
+      checkOpen: false,
+      exportOpen: false,
+    });
+  },
 
   initialize: async () => {
     if (get().ready) return;
@@ -113,15 +205,31 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   openArtifact: async (id) => {
-    set({ loading: true, error: null, activeArtifactId: id, activeArtifact: null, comments: [], diagnostics: [], revision: 0 });
+    set({
+      loading: true,
+      error: null,
+      activeArtifactId: id,
+      activeArtifact: null,
+      contentBaseUrl: '',
+      contentVersion: 0,
+      contentExpiresAt: 0,
+      comments: [],
+      diagnostics: [],
+      revision: 0,
+    });
     try {
-      const [detail, comments] = await Promise.all([
+      const [detail, comments, content] = await Promise.all([
         studioClient.getArtifact(id),
         studioClient.listComments(id, true),
+        studioClient.getContentUrl(id),
       ]);
+      if (get().activeArtifactId !== id) return;
       const activeArtifact = detail.artifact;
       set((state) => ({
         activeArtifact,
+        contentBaseUrl: content.baseUrl,
+        contentVersion: content.version,
+        contentExpiresAt: Date.parse(content.expiresAt) || 0,
         loading: false,
         comments: comments.comments,
         types: state.types.some((type) => type.id === detail.typeSpec.id)
@@ -129,7 +237,44 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           : [...state.types, detail.typeSpec],
       }));
     } catch (error) {
+      if (get().activeArtifactId !== id) return;
       set({ loading: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  },
+
+  refreshContentUrl: async (id, version) => {
+    try {
+      const content = await studioClient.getContentUrl(id, version);
+      if (get().activeArtifactId !== id) return;
+      set({
+        contentBaseUrl: content.baseUrl,
+        contentVersion: content.version,
+        contentExpiresAt: Date.parse(content.expiresAt) || 0,
+      });
+    } catch {
+      // Keep existing URL if refresh fails transiently.
+    }
+  },
+
+  advanceContentVersion: (artifactId, version) => {
+    const state = get();
+    if (state.activeArtifactId !== artifactId || version < 1) return;
+    const now = Date.now();
+    const needsRefresh =
+      !state.contentBaseUrl ||
+      (state.contentExpiresAt > 0 && state.contentExpiresAt - now < CONTENT_REFRESH_MARGIN_MS);
+    if (state.contentBaseUrl) {
+      const nextUrl = updateContentBaseVersion(state.contentBaseUrl, version);
+      set((current) => ({
+        contentBaseUrl: nextUrl,
+        contentVersion: version,
+        activeArtifact: current.activeArtifact && current.activeArtifact.id === artifactId
+          ? { ...current.activeArtifact, currentVersion: version }
+          : current.activeArtifact,
+      }));
+    }
+    if (needsRefresh) {
+      void get().refreshContentUrl(artifactId, version);
     }
   },
 
@@ -137,6 +282,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({
       activeArtifactId: null,
       activeArtifact: null,
+      contentBaseUrl: '',
+      contentVersion: 0,
+      contentExpiresAt: 0,
       comments: [],
       diagnostics: [],
       revision: 0,
@@ -245,11 +393,31 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   applySocketEvent: (event) => {
     const state = get();
+    if (event.type === 'version.created') {
+      const artifact = artifactFromPayload(event.payload);
+      const nextVersion = versionFromPayload(event.payload) ?? artifact?.currentVersion ?? null;
+      if (artifact) {
+        state.upsertArtifact(artifact);
+        if (state.activeArtifactId === artifact.id) {
+          set({ activeArtifact: artifact, revision: state.revision + 1 });
+          if (nextVersion !== null) state.advanceContentVersion(artifact.id, nextVersion);
+        }
+      } else if (event.artifactId && event.artifactId === state.activeArtifactId) {
+        set({ revision: state.revision + 1 });
+        if (nextVersion !== null) state.advanceContentVersion(event.artifactId, nextVersion);
+      }
+      return;
+    }
     if (event.type === 'artifact.created' || event.type === 'artifact.updated') {
       const artifact = artifactFromPayload(event.payload);
       if (artifact) {
         state.upsertArtifact(artifact);
-        if (state.activeArtifactId === artifact.id) set({ activeArtifact: artifact, revision: state.revision + 1 });
+        if (state.activeArtifactId === artifact.id) {
+          set({ activeArtifact: artifact, revision: state.revision + 1 });
+          if (typeof artifact.currentVersion === 'number' && artifact.currentVersion > 0) {
+            state.advanceContentVersion(artifact.id, artifact.currentVersion);
+          }
+        }
       }
       return;
     }
@@ -266,6 +434,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     if (event.type === 'files.changed') {
       if (!event.artifactId || event.artifactId === state.activeArtifactId) {
         set({ revision: state.revision + 1 });
+        const nextVersion = versionFromPayload(event.payload);
+        if (event.artifactId && nextVersion !== null) {
+          state.advanceContentVersion(event.artifactId, nextVersion);
+        }
       }
       return;
     }
@@ -287,7 +459,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((state) => ({
       artifacts: state.artifacts.filter((artifact) => artifact.id !== id),
       ...(state.activeArtifactId === id
-        ? { activeArtifactId: null, activeArtifact: null, comments: [], diagnostics: [], revision: 0 }
+        ? {
+            activeArtifactId: null,
+            activeArtifact: null,
+            contentBaseUrl: '',
+            contentVersion: 0,
+            contentExpiresAt: 0,
+            comments: [],
+            diagnostics: [],
+            revision: 0,
+          }
         : {}),
     }));
   },

@@ -81,7 +81,7 @@ func TestDaemonRemainingRESTContract(t *testing.T) {
 		t.Fatalf("import response: %#v", imported)
 	}
 	custom := a.create("rest-import", "Custom Artifact", "")
-	if data := getBytes(t, a.http, "/files/"+custom.ID+"/index.html", http.StatusOK); !bytes.Contains(data, []byte("REST Import")) {
+	if data := a.getContentBytes(custom.ID, "index.html", http.StatusOK); !bytes.Contains(data, []byte("REST Import")) {
 		t.Fatalf("custom index was not served: %s", data)
 	}
 }

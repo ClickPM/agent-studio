@@ -1,9 +1,16 @@
+export const ARTIFACT_IFRAME_SANDBOX =
+  'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
+
 export interface ArtifactRecord {
   id: string;
+  projectId?: string;
   type: string;
   title: string;
   rootDir: string;
+  currentVersion?: number;
   designSystemId?: string;
+  designSystemVersion?: number;
+  createdBy?: string;
   sessionId?: string;
   agentName?: string;
   createdAt: string;
@@ -67,6 +74,10 @@ export interface ExportResultRecord {
   downloadUrl?: string;
 }
 
+export interface FileUrlOptions {
+  bridge?: boolean;
+}
+
 export interface EditorAPI {
   readFile: (path: string) => Promise<string>;
   writeFile: (path: string, content: string) => Promise<void>;
@@ -89,7 +100,7 @@ export interface EditorAPI {
   evalSheets: (path?: string) => Promise<Record<string, string[][]>>;
   importCSV: (csv: string, sheetName?: string) => Promise<unknown>;
   exportArtifact: (format: string, opts?: Record<string, unknown>) => Promise<ExportResultRecord>;
-  fileUrl: (relPath: string) => string;
+  fileUrl: (relPath: string, opts?: FileUrlOptions) => string;
   addComment: (body: string, anchor?: CommentAnchor) => Promise<CommentRecord>;
 }
 

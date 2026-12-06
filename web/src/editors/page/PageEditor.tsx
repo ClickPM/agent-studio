@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Code2, Maximize, Monitor, RotateCcw, Save, ShieldCheck, Smartphone, Tablet } from 'lucide-react';
-import type { EditorProps } from '../types';
+import { ARTIFACT_IFRAME_SANDBOX, type EditorProps } from '../types';
 import { Badge, Button, Field, IconButton, Spinner, cx } from '../../shell/ui';
 
 const CAPABILITIES = [
@@ -113,13 +113,7 @@ export function PageEditor({ artifact, revision, api }: EditorProps) {
     }));
   };
 
-  const sandbox = [
-    'allow-same-origin',
-    ...(manifest.capabilities.includes('javascript') ? ['allow-scripts'] : []),
-    'allow-forms',
-    'allow-modals',
-    ...(manifest.capabilities.includes('downloads') ? ['allow-downloads'] : []),
-  ].join(' ');
+  const previewUrl = api.fileUrl('index.html');
   const allow = [
     ...(manifest.capabilities.includes('clipboard') ? ['clipboard-read', 'clipboard-write'] : []),
     ...(manifest.capabilities.includes('camera') ? ['camera'] : []),
@@ -148,7 +142,9 @@ export function PageEditor({ artifact, revision, api }: EditorProps) {
         <main className="page-preview-region">
           {loading ? <div className="editor-loading"><Spinner label="Loading page" /></div> : null}
           <div className={cx('page-device', preset === 'full' && 'is-full')} style={preset === 'full' ? undefined : { width: WIDTHS[preset] }}>
-            <iframe key={`${reloadKey}-${preset}`} title="Page preview" src={`${api.fileUrl('index.html')}?v=${revision}-${reloadKey}`} sandbox={sandbox} allow={allow || undefined} />
+            {previewUrl ? (
+              <iframe key={`${reloadKey}-${preset}`} title="Page preview" src={previewUrl} sandbox={ARTIFACT_IFRAME_SANDBOX} allow={allow || undefined} />
+            ) : null}
           </div>
         </main>
 

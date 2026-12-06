@@ -18,7 +18,7 @@ import {
   SkipForward,
   X,
 } from 'lucide-react';
-import type { CommentAnchor, EditorProps } from '../types';
+import { ARTIFACT_IFRAME_SANDBOX, type CommentAnchor, type EditorProps } from '../types';
 import {
   clamp,
   formatTimecode,
@@ -37,10 +37,6 @@ const iconButtonClass = 'inline-flex h-8 w-8 shrink-0 items-center justify-cente
 const inputClass = 'w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1.5 text-sm text-[var(--studio-ink)] outline-none focus:border-[var(--studio-accent)]';
 
 type SaveState = 'saved' | 'saving' | 'error';
-type StudioWindow = Window & {
-  __STUDIO_TIME__?: number;
-  __STUDIO_RENDER__?: (time: number) => void;
-};
 
 function newScene(index: number, start: number): MotionScene {
   const id = `scene-${Date.now().toString(36)}-${index}`;
@@ -125,18 +121,10 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
 
   const driveFrame = useCallback((time: number) => {
     const currentMeta = metaRef.current;
-    const view = iframeRef.current?.contentWindow as StudioWindow | null;
-    if (!currentMeta || !view) return;
+    const target = iframeRef.current?.contentWindow;
+    if (!currentMeta || !target) return;
     const frame = timeToFrame(time, currentMeta.fps);
-    try {
-      view.__STUDIO_TIME__ = time;
-      const event = view.document.createEvent('CustomEvent');
-      event.initCustomEvent('studio:time', false, false, { time, frame, fps: currentMeta.fps });
-      view.dispatchEvent(event);
-      view.__STUDIO_RENDER__?.(time);
-    } catch (frameError) {
-      console.warn('Unable to drive motion frame', frameError);
-    }
+    target.postMessage({ type: 'studio:time', time, frame, fps: currentMeta.fps }, '*');
   }, []);
 
   const seek = useCallback((time: number) => {
@@ -345,18 +333,20 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
       <div className="flex min-h-0 flex-1">
         <main className="flex min-w-0 flex-1 flex-col">
           <div ref={viewportRef} className={`relative min-h-0 flex-1 overflow-hidden bg-[var(--studio-bg)] ${commentMode ? 'cursor-crosshair' : ''}`} onClick={handleStageClick} aria-label="Motion stage">
-            {activeScene ? (
+            {activeScene && api.fileUrl(projectScenePath(activeScene.file), { bridge: true }) ? (
               <iframe
-                key={`${activeScene.id}-${revision}-${sceneVersion}`}
+                key={`${activeScene.id}-${sceneVersion}`}
                 ref={iframeRef}
                 title={`Scene ${activeScene.id}`}
-                src={`${api.fileUrl(projectScenePath(activeScene.file))}?v=${revision}-${sceneVersion}`}
-                sandbox="allow-scripts allow-same-origin"
+                src={api.fileUrl(projectScenePath(activeScene.file), { bridge: true })}
+                sandbox={ARTIFACT_IFRAME_SANDBOX}
                 onLoad={() => driveFrame(timeRef.current)}
                 className="absolute left-1/2 top-1/2 origin-center rounded-sm bg-white shadow-2xl"
                 style={{ width: meta.width, height: meta.height, transform: `translate(-50%, -50%) scale(${stageScale})` }}
               />
-            ) : <div className="flex h-full items-center justify-center text-sm text-[var(--studio-ink-muted)]">No scene at this time. Add a scene to begin.</div>}
+            ) : !activeScene ? (
+              <div className="flex h-full items-center justify-center text-sm text-[var(--studio-ink-muted)]">No scene at this time. Add a scene to begin.</div>
+            ) : null}
             {commentMode && <div className="absolute inset-0 z-20" aria-label="Place comment on stage" />}
             <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/65 px-2 py-1 font-mono text-[11px] text-white">{activeScene?.id ?? 'No scene'} · {formatTimecode(currentTime, meta.fps)}</div>
             {commentMode && <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-[var(--studio-accent)] px-3 py-1 text-xs font-medium text-white">Click the stage to place a timestamped comment</div>}

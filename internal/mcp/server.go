@@ -40,6 +40,8 @@ type Config struct {
 	HomeDir        string
 	Addr           string
 	DaemonURL      string
+	Token          string
+	TokenFile      string
 	Opener         func(string) error
 	DaemonStarter  func(context.Context, StartConfig) error
 	Browser        Browser
@@ -60,6 +62,8 @@ type Server struct {
 	homeDir       string
 	addr          string
 	daemonURL     string
+	token         string
+	tokenFile     string
 	daemonMu      sync.RWMutex
 	registry      *registry.Registry
 	opener        func(string) error
@@ -105,8 +109,10 @@ func New(cfg Config) (*Server, error) {
 		renderer = &lazyMCPBrowser{factory: cfg.BrowserFactory}
 	}
 	s := &Server{
-		homeDir: homeDir, addr: addr, daemonURL: daemonURL, registry: catalogue,
-		opener: cfg.Opener, daemonStarter: cfg.DaemonStarter, client: client,
+		homeDir: homeDir, addr: addr, daemonURL: daemonURL,
+		token: strings.TrimSpace(cfg.Token), tokenFile: strings.TrimSpace(cfg.TokenFile),
+		registry: catalogue,
+		opener:   cfg.Opener, daemonStarter: cfg.DaemonStarter, client: client,
 		browser: renderer, browserFactory: cfg.BrowserFactory,
 	}
 	s.mcp = mcpserver.NewMCPServer("agent-studio", Version,
@@ -252,13 +258,17 @@ func normalizeHost(addr string) string {
 func defaultOpener(target string) error {
 	var name string
 	var args []string
-	switch runtime.GOOS {
-	case "darwin":
-		name, args = "open", []string{target}
-	case "windows":
-		name, args = "rundll32", []string{"url.dll,FileProtocolHandler", target}
-	default:
-		name, args = "xdg-open", []string{target}
+	if custom := strings.TrimSpace(os.Getenv("STUDIO_OPENER")); custom != "" {
+		name, args = custom, []string{target}
+	} else {
+		switch runtime.GOOS {
+		case "darwin":
+			name, args = "open", []string{target}
+		case "windows":
+			name, args = "rundll32", []string{"url.dll,FileProtocolHandler", target}
+		default:
+			name, args = "xdg-open", []string{target}
+		}
 	}
 	command := exec.Command(name, args...)
 	if err := command.Start(); err != nil {

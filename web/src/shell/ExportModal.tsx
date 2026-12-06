@@ -65,9 +65,7 @@ export function ExportModal({
     }
   };
 
-  const downloadUrl = result
-    ? result.downloadUrl ?? `/files/${encodeURIComponent(artifact.id)}/${result.path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`
-    : '';
+  const downloadUrl = result?.downloadUrl ?? '';
 
   return (
     <Modal title={`Export ${artifact.title}`} description="Render a real file with the daemon's artifact exporter." onClose={onClose} className="export-modal">
@@ -114,7 +112,7 @@ export function ExportModal({
               <span>{formatBytes(result.size)} · {result.mimeType}</span>
               <code>{result.path}</code>
             </div>
-            <Button variant="primary" type="button" onClick={() => { window.location.href = downloadUrl; }}><Download size={15} aria-hidden="true" /> Download</Button>
+            <Button variant="primary" type="button" disabled={!downloadUrl} onClick={() => { if (downloadUrl) window.location.href = downloadUrl; }}><Download size={15} aria-hidden="true" /> Download</Button>
           </div>
         ) : null}
         <div className="modal-actions">

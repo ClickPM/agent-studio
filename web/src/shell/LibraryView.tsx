@@ -5,6 +5,7 @@ import {
   FileText,
   Globe,
   LayoutGrid,
+  LogOut,
   Palette,
   Plus,
   Presentation,
@@ -38,7 +39,7 @@ function TypeIcon({ type, size = 18 }: { type: string; size?: number }) {
   }
 }
 
-export function LibraryView({ onOpen }: { onOpen: (id: string) => void }) {
+export function LibraryView({ onOpen, onLogout }: { onOpen: (id: string) => void; onLogout?: () => void }) {
   const store = useStudioStore();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
@@ -146,6 +147,9 @@ export function LibraryView({ onOpen }: { onOpen: (id: string) => void }) {
         <div className="library-header-actions">
           <Button variant="ghost" onClick={() => { setError(null); setImportOpen(true); }}><Upload size={15} aria-hidden="true" /> Import type</Button>
           <Button variant="primary" onClick={openCreate}><Plus size={16} aria-hidden="true" /> Create artifact</Button>
+          {onLogout ? (
+            <Button data-testid="logout" variant="ghost" onClick={onLogout}><LogOut size={15} aria-hidden="true" /> Sign out</Button>
+          ) : null}
         </div>
       </header>
 

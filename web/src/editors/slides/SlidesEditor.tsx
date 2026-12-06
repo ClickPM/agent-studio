@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Copy, Download, Maximize, Plus, Save, Trash2, X } from 'lucide-react';
-import type { EditorProps } from '../types';
+import { ARTIFACT_IFRAME_SANDBOX, type EditorProps } from '../types';
 import { Badge, Button, Field, IconButton, Spinner, cx } from '../../shell/ui';
 
 const DECK_PATH = 'project/deck.json';
@@ -339,7 +339,9 @@ export function SlidesEditor({ artifact, revision, api, onOpenExport }: EditorPr
                 </div>
               </div>
               <div className="slide-stage" style={{ aspectRatio: `${deck.width ?? 1280} / ${deck.height ?? 720}` }}>
-                <iframe title={activeSlide.title ?? 'Active slide'} src={`${api.fileUrl(slidePath(activeSlide.file))}?v=${revision}`} sandbox="allow-scripts allow-same-origin" />
+                {api.fileUrl(slidePath(activeSlide.file)) ? (
+                  <iframe title={activeSlide.title ?? 'Active slide'} src={api.fileUrl(slidePath(activeSlide.file))} sandbox={ARTIFACT_IFRAME_SANDBOX} />
+                ) : null}
               </div>
               <section className="speaker-notes">
                 <header><h2>Speaker notes</h2><Button variant="ghost" size="sm" onClick={() => void saveNotes()}><Save size={13} aria-hidden="true" /> Save notes</Button></header>
@@ -382,7 +384,9 @@ export function SlidesEditor({ artifact, revision, api, onOpenExport }: EditorPr
           </header>
           <div className="presenter-body">
             <div className="presenter-stage" style={{ aspectRatio: `${deck.width ?? 1280} / ${deck.height ?? 720}` }}>
-              <iframe title="Presenting slide" src={`${api.fileUrl(slidePath(activeSlide.file))}?v=${revision}`} sandbox="allow-scripts allow-same-origin" />
+              {api.fileUrl(slidePath(activeSlide.file)) ? (
+                <iframe title="Presenting slide" src={api.fileUrl(slidePath(activeSlide.file))} sandbox={ARTIFACT_IFRAME_SANDBOX} />
+              ) : null}
             </div>
             {showNotes ? <aside className="presenter-notes"><h2>Speaker notes</h2><p>{notesDraft || 'No notes for this slide.'}</p></aside> : null}
           </div>

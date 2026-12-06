@@ -73,7 +73,7 @@ func (s *Server) tasteArtifact(w http.ResponseWriter, r *http.Request) {
 		res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
 			ArtifactID: artifact.ID,
 			Kind:       "taste",
-			Principal:  principalFromRequest(r, ""),
+			Principal:  versioningPrincipal(r, ""),
 			Changes:    changes,
 		})
 		if err != nil {
@@ -124,7 +124,12 @@ func (s *Server) snapshotArtifact(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	data, err := s.browser.Snapshot(r.Context(), artifactURL(r, artifact.ID, body.Path, body.Theme), body.Width, body.Height, body.Theme)
+	targetURL, err := s.internalContentURL(artifact.ID, artifact.CurrentVersion, body.Path, body.Theme)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	data, err := s.browser.Snapshot(r.Context(), targetURL, body.Width, body.Height, body.Theme)
 	if err != nil {
 		writeBrowserError(w, err)
 		return
@@ -201,10 +206,15 @@ func (s *Server) exportArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 		defer cleanup()
 	}
+	targetURL, err := s.internalContentURL(artifact.ID, artifact.CurrentVersion, viewPath, body.Theme)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	result, err := s.exporter.Export(r.Context(), exporters.ExportRequest{
 		ArtifactType: artifact.Type, Format: body.Format, RootDir: exportRoot,
 		OutputDir: exportDir, OutputPath: body.OutputPath, Title: artifact.Title,
-		TargetURL: artifactURL(r, artifact.ID, viewPath, body.Theme),
+		TargetURL: targetURL,
 		Width:     body.Width, Height: body.Height, Theme: body.Theme, Landscape: body.Landscape,
 		FPS: body.FPS, DurationSec: body.DurationSec, SheetName: body.SheetName,
 	})
@@ -283,17 +293,9 @@ func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, name, linfo.ModTime(), file)
-}
-
-func artifactURL(r *http.Request, artifactID, relative, theme string) string {
-	value := &url.URL{Scheme: "http", Host: r.Host, Path: "/files/" + artifactID + "/" + relative}
-	if theme != "" {
-		query := value.Query()
-		query.Set("theme", theme)
-		value.RawQuery = query.Encode()
-	}
-	return value.String()
 }
 
 func writeBrowserError(w http.ResponseWriter, err error) {

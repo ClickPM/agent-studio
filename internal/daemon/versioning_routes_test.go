@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-studio/studio/internal/auth"
 	"github.com/agent-studio/studio/internal/browser"
 	"github.com/agent-studio/studio/internal/types"
 	"github.com/go-chi/chi/v5"
@@ -58,18 +59,19 @@ func (stubTestBrowser) TasteExtract(context.Context, string) (browser.TasteProfi
 
 func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 	home := t.TempDir()
-	srv, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0", Browser: stubTestBrowser{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = srv.Close() })
-	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(ts.Close)
-	a := &testAPI{t: t, server: srv, http: ts}
+	a := newTestAPIWithConfig(t, Config{HomeDir: home, Addr: "127.0.0.1:0", Browser: stubTestBrowser{}})
+	srv := a.server
+	ts := a.http
 
 	// Verify /notify was removed.
 	probe := a.create("page", "Notify Probe", "")
-	notifyResp, err := http.Post(ts.URL+"/api/artifacts/"+probe.ID+"/notify", "application/json", strings.NewReader(`{}`))
+	notifyReq, err := http.NewRequest(http.MethodPost, ts.URL+"/api/artifacts/"+probe.ID+"/notify", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifyReq.Header.Set("Content-Type", "application/json")
+	notifyReq.Header.Set("Authorization", "Bearer "+a.token)
+	notifyResp, err := a.http.Client().Do(notifyReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,10 +80,11 @@ func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 		t.Fatalf("removed /notify returned %d, want 404/405", notifyResp.StatusCode)
 	}
 
-	// Walk the chi router and collect every mutating HTTP method route under /api/artifacts/{id}/.
-	router, ok := srv.Handler().(chi.Routes)
-	if !ok {
-		t.Fatal("server handler does not implement chi.Routes")
+	// Walk the chi app router and collect every mutating HTTP method route under /api/artifacts/{id}/.
+	_ = srv.Handler()
+	router := srv.appRouter
+	if router == nil {
+		t.Fatal("server appRouter is nil")
 	}
 	discovered := make(map[string]bool)
 	if err := chi.Walk(router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
@@ -115,15 +118,15 @@ func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 	a.request(http.MethodPut, "/api/artifacts/"+board.ID+"/data?path=db/cov/target.json", map[string]any{"value": map[string]any{"k": 1}}, http.StatusOK)
 
 	type routeCase struct {
-		routeKey     string
-		artifactID   string
-		method       string
-		path         string
-		body         any
-		wantStatus   int
-		wantDelta    int
-		wantKind     string
-		extraCheck   func(t *testing.T, resp map[string]any)
+		routeKey   string
+		artifactID string
+		method     string
+		path       string
+		body       any
+		wantStatus int
+		wantDelta  int
+		wantKind   string
+		extraCheck func(t *testing.T, resp map[string]any)
 	}
 
 	cases := []routeCase{
@@ -398,7 +401,7 @@ func TestDaemonBroadcastsVersionCreatedAndFilesChanged(t *testing.T) {
 	page := a.create("page", "WS Events", "")
 
 	wsURL := "ws" + strings.TrimPrefix(a.http.URL, "http") + "/ws"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + a.token}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,6 +412,7 @@ func TestDaemonBroadcastsVersionCreatedAndFilesChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("X-Studio-Agent", "  ws-agent/2.0  ")
 	resp, err := a.http.Client().Do(req)
 	if err != nil {
@@ -437,7 +441,7 @@ func TestDaemonBroadcastsVersionCreatedAndFilesChanged(t *testing.T) {
 			if !ok || payload["artifact"] == nil {
 				t.Fatalf("incomplete version.created payload: %#v", payload)
 			}
-			if ver["number"] != float64(2) || ver["kind"] != "file" || ver["actor"] != "user" || ver["tokenName"] != "anonymous" || ver["agentLabel"] != "ws-agent/2.0" {
+			if ver["number"] != float64(2) || ver["kind"] != "file" || ver["actor"] != "agent" || ver["tokenName"] != "local" || ver["agentLabel"] != "ws-agent/2.0" {
 				t.Fatalf("unexpected version metadata: %#v", ver)
 			}
 			changes, ok := ver["changes"].(map[string]any)
@@ -458,11 +462,11 @@ func TestDaemonBroadcastsVersionCreatedAndFilesChanged(t *testing.T) {
 }
 
 func TestSanitizeAgentLabel(t *testing.T) {
-	if got := sanitizeAgentLabel("  acc-agent/1.0\x00\n\x1f\x7f  "); got != "acc-agent/1.0" {
+	if got := auth.SanitizeAgentLabel("  acc-agent/1.0\x00\n\x1f\x7f  "); got != "acc-agent/1.0" {
 		t.Fatalf("sanitizeAgentLabel control chars = %q, want acc-agent/1.0", got)
 	}
 	long := strings.Repeat("a", 100)
-	if got := sanitizeAgentLabel(long); len(got) != 64 {
+	if got := auth.SanitizeAgentLabel(long); len(got) != 64 {
 		t.Fatalf("sanitizeAgentLabel length = %d, want 64", len(got))
 	}
 }
@@ -474,7 +478,14 @@ func TestDaemonStartupRepairsStaleWorkTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts1 := httptest.NewServer(srv1.Handler())
-	a := &testAPI{t: t, server: srv1, http: ts1}
+	if err := srv1.BindLocalAddr(ts1.Listener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	tokBytes, err := os.ReadFile(filepath.Join(home, "token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &testAPI{t: t, server: srv1, http: ts1, token: strings.TrimSpace(string(tokBytes))}
 	page := a.create("page", "Repair Test", "")
 	a.request(http.MethodPut, "/api/artifacts/"+page.ID+"/file?path=keep.txt", map[string]any{"content": "keep-me"}, http.StatusOK)
 	if err := srv1.store.UpdateMaterializedVersion(context.Background(), page.ID, 0); err != nil {

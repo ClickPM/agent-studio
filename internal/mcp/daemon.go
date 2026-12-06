@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +30,41 @@ func (s *Server) daemonReachable(ctx context.Context) bool {
 	return s.daemonURLReachable(ctx, s.DaemonURL())
 }
 
+func (s *Server) resolveToken() (string, error) {
+	if s.token != "" {
+		return s.token, nil
+	}
+	if env := strings.TrimSpace(os.Getenv("STUDIO_TOKEN")); env != "" {
+		return env, nil
+	}
+	if s.tokenFile != "" {
+		data, err := os.ReadFile(s.tokenFile)
+		if err != nil {
+			return "", fmt.Errorf("read token file %q: %w", s.tokenFile, err)
+		}
+		tok := strings.TrimSpace(string(data))
+		if tok == "" {
+			return "", fmt.Errorf("token file %q is empty", s.tokenFile)
+		}
+		return tok, nil
+	}
+	tokenPath := filepath.Join(s.homeDir, "token")
+	data, err := os.ReadFile(tokenPath)
+	if err != nil {
+		return "", err
+	}
+	tok := strings.TrimSpace(string(data))
+	if tok == "" {
+		return "", fmt.Errorf("token file %q is empty", tokenPath)
+	}
+	return tok, nil
+}
+
 func (s *Server) daemonURLReachable(ctx context.Context, daemonURL string) bool {
+	token, err := s.resolveToken()
+	if err != nil || token == "" {
+		return false
+	}
 	requestCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
 	defer cancel()
 	endpoint := strings.TrimRight(strings.TrimSpace(daemonURL), "/") + "/api/health"
@@ -37,6 +72,7 @@ func (s *Server) daemonURLReachable(ctx context.Context, daemonURL string) bool 
 	if err != nil {
 		return false
 	}
+	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := s.client.Do(request)
 	if err != nil {
 		return false
@@ -46,13 +82,64 @@ func (s *Server) daemonURLReachable(ctx context.Context, daemonURL string) bool 
 		return false
 	}
 	var health struct {
-		OK   bool   `json:"ok"`
-		Home string `json:"home"`
+		OK bool `json:"ok"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 		return false
 	}
-	return health.OK && sameCanonicalPath(health.Home, s.homeDir)
+	return health.OK
+}
+
+// CreateToken creates a named bearer token via POST /api/tokens.
+func (s *Server) CreateToken(ctx context.Context, name, role string) (map[string]any, error) {
+	if err := s.ensureDaemon(ctx); err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	if err := s.doDaemonJSON(ctx, http.MethodPost, "/api/tokens", map[string]any{"name": name, "role": role}, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ListTokens lists tokens via GET /api/tokens.
+func (s *Server) ListTokens(ctx context.Context, includeRevoked bool) (map[string]any, error) {
+	if err := s.ensureDaemon(ctx); err != nil {
+		return nil, err
+	}
+	path := "/api/tokens"
+	if includeRevoked {
+		path += "?includeRevoked=1"
+	}
+	var result map[string]any
+	if err := s.doDaemonJSON(ctx, http.MethodGet, path, nil, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// RevokeToken revokes a named token via DELETE /api/tokens/{name}.
+func (s *Server) RevokeToken(ctx context.Context, name string) (map[string]any, error) {
+	if err := s.ensureDaemon(ctx); err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	if err := s.doDaemonJSON(ctx, http.MethodDelete, "/api/tokens/"+url.PathEscape(name), nil, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// CreateLoginLink mints a single-use browser login link via POST /api/auth/login-links.
+func (s *Server) CreateLoginLink(ctx context.Context, next string) (map[string]any, error) {
+	if err := s.ensureDaemon(ctx); err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	if err := s.doDaemonJSON(ctx, http.MethodPost, "/api/auth/login-links", map[string]any{"next": next}, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func sameCanonicalPath(a, b string) bool {
@@ -213,10 +300,15 @@ func (s *Server) doDaemonJSONWithHeaders(ctx context.Context, method, path strin
 		}
 		reader = bytes.NewReader(data)
 	}
+	token, err := s.resolveToken()
+	if err != nil {
+		return fmt.Errorf("resolve studio token: %w", err)
+	}
 	request, err := http.NewRequestWithContext(ctx, method, s.DaemonURL()+path, reader)
 	if err != nil {
 		return err
 	}
+	request.Header.Set("Authorization", "Bearer "+token)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
