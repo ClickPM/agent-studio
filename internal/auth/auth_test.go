@@ -326,6 +326,100 @@ func TestLoginCodesSingleUseExpiryAndSessions(t *testing.T) {
 	}
 }
 
+func TestLoginCodePurgeOnInsert(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+	svc, home := newTestAuthService(t, "local", func() time.Time { return now })
+
+	db, err := sql.Open("sqlite", filepath.Join(home, "studio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	countLoginCodes := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM login_codes`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	extractCode := func(link *auth.LoginLink) string {
+		t.Helper()
+		u, err := url.Parse(link.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Query().Get("code")
+	}
+
+	// Code A at t=0 (expires at t=120s).
+	linkA, err := svc.CreateLoginLink(ctx, "local", "/a/1", "http://127.0.0.1:4810")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codeA := extractCode(linkA)
+
+	// Code B at t=10s (expires at t=130s), consumed immediately.
+	now = now.Add(10 * time.Second)
+	linkB, err := svc.CreateLoginLink(ctx, "local", "/a/2", "http://127.0.0.1:4810")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ExchangeLoginCode(ctx, extractCode(linkB), "/a/2"); err != nil {
+		t.Fatalf("consume code B: %v", err)
+	}
+	if got := countLoginCodes(); got != 2 {
+		t.Fatalf("login_codes count before purge = %d, want 2", got)
+	}
+
+	// Code C at t=60s (expires at t=180s): used code B is purged; unexpired unused A and C remain.
+	now = now.Add(50 * time.Second) // t=60s
+	linkC, err := svc.CreateLoginLink(ctx, "local", "/a/3", "http://127.0.0.1:4810")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codeC := extractCode(linkC)
+	if got := countLoginCodes(); got != 2 {
+		t.Fatalf("login_codes count after inserting C (B used, A live) = %d, want 2", got)
+	}
+
+	// Advance to t=120s (exact expiry of A). Inserting D purges expired A, leaving live C and D.
+	now = now.Add(60 * time.Second) // t=120s
+	linkD, err := svc.CreateLoginLink(ctx, "local", "/a/4", "http://127.0.0.1:4810")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countLoginCodes(); got != 2 {
+		t.Fatalf("login_codes count after inserting D (A expired, C live) = %d, want 2", got)
+	}
+	if _, err := svc.ExchangeLoginCode(ctx, codeA, "/a/1"); !errors.Is(err, auth.ErrInvalidLoginCode) {
+		t.Fatalf("purged code A err = %v, want ErrInvalidLoginCode", err)
+	}
+	// Unexpired unused code C can still be consumed.
+	if res, err := svc.ExchangeLoginCode(ctx, codeC, "/a/3"); err != nil || res.NextPath != "/a/3" {
+		t.Fatalf("consume live code C = (%+v, %v), want /a/3", res, err)
+	}
+
+	// Advance 120.5s past D (sub-second fractional timestamp check: 240.5s > 240.0s).
+	// Inserting E purges used C and expired D, leaving only E.
+	now = now.Add(auth.LoginCodeTTL + 500*time.Millisecond)
+	linkE, err := svc.CreateLoginLink(ctx, "local", "/a/5", "http://127.0.0.1:4810")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countLoginCodes(); got != 1 {
+		t.Fatalf("login_codes count after inserting E (C used, D expired) = %d, want 1", got)
+	}
+	if _, err := svc.ExchangeLoginCode(ctx, extractCode(linkD), "/a/4"); !errors.Is(err, auth.ErrInvalidLoginCode) {
+		t.Fatalf("purged code D err = %v, want ErrInvalidLoginCode", err)
+	}
+	if res, err := svc.ExchangeLoginCode(ctx, extractCode(linkE), "/a/5"); err != nil || res.NextPath != "/a/5" {
+		t.Fatalf("consume fresh code E = (%+v, %v), want /a/5", res, err)
+	}
+}
+
 func TestSanitizeNextPath(t *testing.T) {
 	cases := []struct {
 		in   string

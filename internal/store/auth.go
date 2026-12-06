@@ -233,24 +233,46 @@ func (s *Store) DeleteSession(ctx context.Context, idSHA256 string) error {
 	return nil
 }
 
-// InsertLoginCode stores a hashed one-time login code.
-func (s *Store) InsertLoginCode(ctx context.Context, row LoginCodeRow) error {
+const sortableRFC3339Nano = "2006-01-02T15:04:05.000000000Z"
+
+func formatSortableTime(value time.Time) string {
+	return value.UTC().Format(sortableRFC3339Nano)
+}
+
+// InsertLoginCode purges expired or already-used login codes and inserts the
+// new hashed one-time login code in a single transaction (§4.2).
+func (s *Store) InsertLoginCode(ctx context.Context, row LoginCodeRow, now time.Time) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
 	}
 	var used any
 	if row.UsedAt != nil {
 		used = formatTime(*row.UsedAt)
 	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO login_codes (code_sha256, token_name, next_path, expires_at, used_at)
-		 VALUES (?, ?, ?, ?, ?)`,
-		row.CodeSHA256, row.TokenName, row.NextPath, formatTime(row.ExpiresAt), used,
-	)
-	if err != nil {
-		return fmt.Errorf("store: insert login code: %w", err)
-	}
-	return nil
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM login_codes
+			 WHERE used_at IS NOT NULL
+			    OR (CASE
+			          WHEN substr(expires_at, 20, 1) = '.' THEN substr(substr(expires_at, 1, length(expires_at) - 1) || '000000000', 1, 29) || 'Z'
+			          ELSE substr(expires_at, 1, 19) || '.000000000Z'
+			        END) <= ?`,
+			formatSortableTime(now),
+		); err != nil {
+			return fmt.Errorf("store: purge login codes: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO login_codes (code_sha256, token_name, next_path, expires_at, used_at)
+			 VALUES (?, ?, ?, ?, ?)`,
+			row.CodeSHA256, row.TokenName, row.NextPath, formatSortableTime(row.ExpiresAt), used,
+		); err != nil {
+			return fmt.Errorf("store: insert login code: %w", err)
+		}
+		return nil
+	})
 }
 
 // ConsumeLoginCode atomically validates and marks a one-time login code used.

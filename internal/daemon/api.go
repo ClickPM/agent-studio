@@ -207,11 +207,32 @@ func (s *Server) createArtifact(w http.ResponseWriter, r *http.Request) {
 				writeServiceError(w, err)
 				return
 			}
+			if !errors.Is(err, os.ErrNotExist) {
+				writeServiceError(w, err)
+				return
+			}
+			reason := "does not exist"
+			if inc, incErr := s.store.GetIncludingDeleted(r.Context(), dsID); incErr == nil && inc.DeletedAt != nil {
+				reason = "was soft-deleted"
+			} else if incErr != nil && !errors.Is(incErr, os.ErrNotExist) {
+				writeServiceError(w, incErr)
+				return
+			}
+			extraDiags = append(extraDiags, types.Diagnostic{
+				Code:     "ds.default_unavailable",
+				Severity: "warning",
+				Message:  fmt.Sprintf("project default design system %s %s; skipped automatic install", dsID, reason),
+			})
 		} else if ds.Type != types.TypeDesignSystem {
 			if !fromProjectDefault {
 				writeError(w, http.StatusBadRequest, "invalid_design_system", "designSystemId must reference a design-system artifact")
 				return
 			}
+			extraDiags = append(extraDiags, types.Diagnostic{
+				Code:     "ds.default_unavailable",
+				Severity: "warning",
+				Message:  fmt.Sprintf("project default design system %s has type %q instead of %q; skipped automatic install", ds.ID, ds.Type, types.TypeDesignSystem),
+			})
 		} else {
 			dsVer := ds.CurrentVersion
 			cssBytes, _, cssErr := s.versioning.ReadFile(r.Context(), ds.ID, dsVer, "project/tokens.css")
@@ -430,7 +451,7 @@ func (s *Server) updateArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := versioningPrincipal(r, "")
-	_ = s.store.RecordActivity(r.Context(), store.ActivityInput{
+	s.recordActivity(r.Context(), store.ActivityInput{
 		Actor:      principal.Actor,
 		TokenName:  principal.TokenName,
 		AgentLabel: principal.AgentLabel,
@@ -454,7 +475,7 @@ func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := versioningPrincipal(r, "")
-	_ = s.store.RecordActivity(r.Context(), store.ActivityInput{
+	s.recordActivity(r.Context(), store.ActivityInput{
 		Actor:      principal.Actor,
 		TokenName:  principal.TokenName,
 		AgentLabel: principal.AgentLabel,

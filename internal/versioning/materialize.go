@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/agent-studio/studio/internal/types"
 )
 
 // EnsureMaterialized guarantees that <home>/artifacts/<artifactID>/ matches
@@ -27,12 +30,16 @@ func (s *Service) EnsureMaterialized(ctx context.Context, artifactID string) (st
 	if err != nil {
 		return "", err
 	}
-	workDir := s.store.ArtifactWorkDir(artifactID)
+	return s.ensureMaterializedLocked(ctx, artifact)
+}
+
+func (s *Service) ensureMaterializedLocked(ctx context.Context, artifact *types.Artifact) (string, error) {
+	workDir := s.store.ArtifactWorkDir(artifact.ID)
 	if artifact.MaterializedVersion == artifact.CurrentVersion && isDirectory(workDir) {
 		return workDir, nil
 	}
 
-	rows, err := s.store.LoadVersionManifest(ctx, artifactID, artifact.CurrentVersion)
+	rows, err := s.store.LoadVersionManifest(ctx, artifact.ID, artifact.CurrentVersion)
 	if err != nil {
 		return "", err
 	}
@@ -45,12 +52,64 @@ func (s *Service) EnsureMaterialized(ctx context.Context, artifactID string) (st
 		}
 	}
 	if err := s.materializeFullRebuild(workDir, manifest); err != nil {
-		return "", fmt.Errorf("versioning: rebuild work tree for %s: %w", artifactID, err)
+		return "", fmt.Errorf("versioning: rebuild work tree for %s: %w", artifact.ID, err)
 	}
-	if err := s.store.UpdateMaterializedVersion(ctx, artifactID, artifact.CurrentVersion); err != nil {
+	if err := s.store.UpdateMaterializedVersion(ctx, artifact.ID, artifact.CurrentVersion); err != nil {
 		return "", err
 	}
 	return workDir, nil
+}
+
+// WithVersionDir invokes fn against a directory containing the exact immutable
+// files of version (or HEAD when version <= 0). When the requested version is
+// HEAD, it holds the per-artifact lock, materializes HEAD if the work tree is
+// stale or missing, and runs fn directly against the work tree (no temp copy)
+// only when materialized_version matches the requested version. For historical
+// versions, it releases the per-artifact lock, materializes that version into
+// a temporary directory via MaterializeVersionToDir, and runs fn there.
+func (s *Service) WithVersionDir(ctx context.Context, artifactID string, version int, fn func(dir string) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return errors.New("versioning: WithVersionDir callback is required")
+	}
+
+	unlock := s.lockArtifact(artifactID)
+	locked := true
+	release := func() {
+		if locked {
+			locked = false
+			unlock()
+		}
+	}
+	defer release()
+
+	artifact, err := s.store.GetContext(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	if version <= 0 {
+		version = artifact.CurrentVersion
+	}
+	if version == artifact.CurrentVersion {
+		workDir, err := s.ensureMaterializedLocked(ctx, artifact)
+		if err != nil {
+			return err
+		}
+		return fn(workDir)
+	}
+	release()
+
+	tmpDir, err := os.MkdirTemp("", "studio-version-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	if err := s.MaterializeVersionToDir(ctx, artifactID, version, tmpDir); err != nil {
+		return err
+	}
+	return fn(tmpDir)
 }
 
 // MaterializeVersionToDir materializes a specific immutable version manifest

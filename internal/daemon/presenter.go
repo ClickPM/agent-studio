@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log"
 	"net/url"
 
 	"github.com/agent-studio/studio/internal/auth"
@@ -46,7 +47,10 @@ func (p *presenter) Present(ctx context.Context, principal auth.Principal, artif
 
 	var loginURL string
 	if p.auth != nil && principal.TokenName != "" && origin != "" {
-		if link, err := p.auth.CreateLoginLink(ctx, principal.TokenName, nextPath, origin); err == nil && link != nil {
+		link, err := p.auth.CreateLoginLink(ctx, principal.TokenName, nextPath, origin)
+		if err != nil {
+			log.Printf("presenter: create login link for artifact %s: %v", artifactID, err)
+		} else if link != nil {
 			loginURL = link.URL
 		}
 	}

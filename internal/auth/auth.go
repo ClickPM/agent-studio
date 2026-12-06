@@ -336,13 +336,14 @@ func (s *Service) CreateLoginLink(ctx context.Context, tokenName, nextPath, publ
 		return nil, err
 	}
 	sanitizedNext := SanitizeNextPath(nextPath)
-	expiresAt := s.now().UTC().Add(LoginCodeTTL)
+	now := s.now().UTC()
+	expiresAt := now.Add(LoginCodeTTL)
 	err = s.store.InsertLoginCode(ctx, store.LoginCodeRow{
 		CodeSHA256: HashSecret(code),
 		TokenName:  tokenName,
 		NextPath:   sanitizedNext,
 		ExpiresAt:  expiresAt,
-	})
+	}, now)
 	if err != nil {
 		return nil, err
 	}

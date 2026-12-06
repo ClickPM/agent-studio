@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +9,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
+	"time"
 
 	"github.com/agent-studio/studio/internal/auth"
 	"github.com/agent-studio/studio/internal/blobstore"
@@ -113,6 +116,12 @@ func requestLogger(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) recordActivity(ctx context.Context, input store.ActivityInput) {
+	if err := s.store.RecordActivity(ctx, input); err != nil {
+		log.Printf("daemon: record activity %q (project=%s artifact=%s): %v", input.Action, input.ProjectID, input.ArtifactID, err)
+	}
+}
+
 func (s *Server) decodeJSON(r *http.Request, target any) error {
 	limit := s.maxRequestBytes
 	if limit <= 0 {
@@ -127,24 +136,79 @@ func decodeJSONWithLimit(r *http.Request, target any, limit int64) error {
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, limit))
 	if err := decoder.Decode(target); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return err
-		}
-		return fmt.Errorf("%w: %v", errInvalidRequest, err)
+		return formatJSONDecodeError(err)
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return err
-		}
 		if err == nil {
 			return fmt.Errorf("%w: body must contain one JSON value", errInvalidRequest)
 		}
-		return fmt.Errorf("%w: %v", errInvalidRequest, err)
+		return formatJSONDecodeError(err)
 	}
 	return nil
+}
+
+func formatJSONDecodeError(err error) error {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return err
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		expected := expectedJSONType(typeErr.Type)
+		if typeErr.Field != "" {
+			return fmt.Errorf("%w: field %q must be %s", errInvalidRequest, typeErr.Field, expected)
+		}
+		if expected == "object" {
+			return fmt.Errorf("%w: request body must be object", errInvalidRequest)
+		}
+		return fmt.Errorf("%w: expected %s", errInvalidRequest, expected)
+	}
+	var synErr *json.SyntaxError
+	if errors.As(err, &synErr) {
+		return fmt.Errorf("%w: invalid JSON at offset %d", errInvalidRequest, synErr.Offset)
+	}
+	if errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: request body must not be empty", errInvalidRequest)
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: unexpected end of JSON input", errInvalidRequest)
+	}
+	return fmt.Errorf("%w: malformed JSON body", errInvalidRequest)
+}
+
+func expectedJSONType(t reflect.Type) string {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil {
+		return "valid JSON"
+	}
+	if t == reflect.TypeOf(time.Time{}) {
+		return "string"
+	}
+	switch t.Kind() {
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return "integer"
+	case reflect.Float32, reflect.Float64:
+		return "number"
+	case reflect.String:
+		return "string"
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return "string"
+		}
+		return "array"
+	case reflect.Array:
+		return "array"
+	case reflect.Map, reflect.Struct:
+		return "object"
+	default:
+		return "valid JSON"
+	}
 }
 
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {

@@ -205,26 +205,12 @@ func parseOptionalVersionQuery(r *http.Request, defaultVersion int) (int, error)
 }
 
 func (s *Server) runConformanceCheck(ctx context.Context, artifactID string, typeID types.ArtifactTypeID, version int, extra ...types.Diagnostic) (*CheckResult, error) {
-	var rootDir string
-	if version <= 0 {
+	var diagnostics []types.Diagnostic
+	if err := s.versioning.WithVersionDir(ctx, artifactID, version, func(rootDir string) error {
 		var err error
-		rootDir, err = s.versioning.EnsureMaterialized(ctx, artifactID)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		tmpDir, err := os.MkdirTemp("", "studio-check-*")
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = os.RemoveAll(tmpDir) }()
-		if err := s.versioning.MaterializeVersionToDir(ctx, artifactID, version, tmpDir); err != nil {
-			return nil, err
-		}
-		rootDir = tmpDir
-	}
-	diagnostics, err := conformance.CheckArtifact(rootDir, typeID)
-	if err != nil {
+		diagnostics, err = conformance.CheckArtifact(rootDir, typeID)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	if len(extra) > 0 {
@@ -278,7 +264,7 @@ func (s *Server) buildPublishResult(ctx context.Context, r *http.Request, res *v
 	var diagnostics *CheckResult
 	if runCheck {
 		var err error
-		diagnostics, err = s.runConformanceCheck(ctx, res.Artifact.ID, res.Artifact.Type, 0, extraDiags...)
+		diagnostics, err = s.runConformanceCheck(ctx, res.Artifact.ID, res.Artifact.Type, res.Version.Number, extraDiags...)
 		if err != nil {
 			return nil, err
 		}
@@ -663,7 +649,7 @@ func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := versioningPrincipal(r, "")
-	_ = s.store.RecordActivity(r.Context(), store.ActivityInput{
+	s.recordActivity(r.Context(), store.ActivityInput{
 		Actor:      principal.Actor,
 		TokenName:  principal.TokenName,
 		AgentLabel: principal.AgentLabel,

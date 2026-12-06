@@ -83,7 +83,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	_ = s.store.RecordActivity(r.Context(), store.ActivityInput{
+	s.recordActivity(r.Context(), store.ActivityInput{
 		Actor:      principal.Actor,
 		TokenName:  principal.TokenName,
 		AgentLabel: principal.AgentLabel,
@@ -156,7 +156,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := versioningPrincipal(r, "")
-	_ = s.store.RecordActivity(r.Context(), store.ActivityInput{
+	s.recordActivity(r.Context(), store.ActivityInput{
 		Actor:      principal.Actor,
 		TokenName:  principal.TokenName,
 		AgentLabel: principal.AgentLabel,

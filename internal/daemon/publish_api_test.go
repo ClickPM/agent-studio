@@ -4,19 +4,26 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/agent-studio/studio/internal/auth"
+	"github.com/agent-studio/studio/internal/store"
+	"github.com/agent-studio/studio/internal/versioning"
 	"github.com/gorilla/websocket"
+	_ "modernc.org/sqlite"
 )
 
 func (a *testAPI) rawRequest(method, path string, body []byte, headers map[string]string) (*http.Response, []byte) {
@@ -693,5 +700,415 @@ func TestS3BlobsLimitsCommentsActivityAndPresenter(t *testing.T) {
 	// Ensure context import is used for real DB verification.
 	if _, err := a.server.store.GetContext(context.Background(), page.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestS3DiagnosticsTargetCommittedVersionAndConcurrency(t *testing.T) {
+	a := newTestAPI(t)
+	design := a.create("design", "Diag Version Target", "")
+	ctx := context.Background()
+
+	docWithAsset := func(asset string) string {
+		return fmt.Sprintf(`<!doctype html><html><head><script src="./support.js"></script><link rel="stylesheet" href=%q></head><body><x-dc><main class="canvas">ok</main></x-dc></body></html>`, asset)
+	}
+
+	// Commit v2 through the HTTP handler path with a v2-only missing asset.
+	_, v2HTTP := a.jsonRequest(http.MethodPost, "/api/artifacts/"+design.ID+"/versions", map[string]any{
+		"baseVersion": 1,
+		"message":     "v2 broken asset",
+		"files":       []any{map[string]any{"path": "project/home.dc.html", "content": docWithAsset("./only-in-v2.css")}},
+	}, nil, http.StatusCreated)
+	v2HTTPDiags, _ := json.Marshal(v2HTTP["diagnostics"])
+	if !strings.Contains(string(v2HTTPDiags), "only-in-v2.css") {
+		t.Fatalf("HTTP v2 diagnostics did not report v2 missing asset: %s", v2HTTPDiags)
+	}
+
+	artV2, err := a.server.store.GetContext(ctx, design.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Meta, err := a.server.versioning.GetVersionMeta(ctx, design.ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2CommitResult := &versioning.CommitResult{
+		Artifact: artV2,
+		Version:  v2Meta,
+	}
+
+	// Commit v3 directly through versioning before building v2's PublishResult,
+	// so the work tree and HEAD are now at v3 with a completely different missing asset.
+	base2 := 2
+	v3Res, err := a.server.versioning.Commit(ctx, versioning.CommitRequest{
+		ArtifactID:  design.ID,
+		BaseVersion: &base2,
+		Kind:        "publish",
+		Message:     "v3 different asset",
+		Principal:   versioning.Principal{TokenName: "local", Actor: "agent"},
+		Changes:     []versioning.Change{{Path: "project/home.dc.html", Content: []byte(docWithAsset("./only-in-v3.css"))}},
+	})
+	if err != nil {
+		t.Fatalf("commit v3: %v", err)
+	}
+	if v3Res.Version.Number != 3 {
+		t.Fatalf("v3 version = %d, want 3", v3Res.Version.Number)
+	}
+
+	// Building the PublishResult for v2 after v3 exists must compute diagnostics against v2, not the v3 work tree.
+	reqCtx := auth.WithPrincipal(ctx, auth.Principal{TokenName: "local", Role: auth.RoleAdmin, Actor: auth.ActorAgent})
+	req := httptest.NewRequest(http.MethodPost, "/api/artifacts/"+design.ID+"/versions", nil).WithContext(reqCtx)
+	pubV2, err := a.server.buildPublishResult(reqCtx, req, v2CommitResult, true, false)
+	if err != nil {
+		t.Fatalf("buildPublishResult(v2): %v", err)
+	}
+	if pubV2.Diagnostics == nil {
+		t.Fatal("buildPublishResult(v2) returned nil diagnostics")
+	}
+	diagsV2Bytes, _ := json.Marshal(pubV2.Diagnostics)
+	if !strings.Contains(string(diagsV2Bytes), "only-in-v2.css") {
+		t.Fatalf("v2 PublishResult diagnostics missing v2 asset: %s", diagsV2Bytes)
+	}
+	if strings.Contains(string(diagsV2Bytes), "only-in-v3.css") {
+		t.Fatalf("v2 PublishResult diagnostics leaked v3 work-tree asset: %s", diagsV2Bytes)
+	}
+
+	// checkArtifact must also respect historical ?version=2 vs HEAD (v3).
+	_, checkV2 := a.jsonRequest(http.MethodPost, "/api/artifacts/"+design.ID+"/check?version=2", nil, nil, http.StatusOK)
+	checkV2JSON, _ := json.Marshal(checkV2)
+	if !strings.Contains(string(checkV2JSON), "only-in-v2.css") || strings.Contains(string(checkV2JSON), "only-in-v3.css") {
+		t.Fatalf("check?version=2 returned wrong diagnostics: %s", checkV2JSON)
+	}
+	_, checkHead := a.jsonRequest(http.MethodPost, "/api/artifacts/"+design.ID+"/check", nil, nil, http.StatusOK)
+	checkHeadJSON, _ := json.Marshal(checkHead)
+	if !strings.Contains(string(checkHeadJSON), "only-in-v3.css") || strings.Contains(string(checkHeadJSON), "only-in-v2.css") {
+		t.Fatalf("HEAD check returned wrong diagnostics: %s", checkHeadJSON)
+	}
+
+	// Concurrent publishers + readers under -race: every 201 PublishResult must report
+	// diagnostics matching its own committed version's unique missing asset.
+	const workers = 4
+	const commitsPerWorker = 4
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*commitsPerWorker+4)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			for iter := 0; iter < commitsPerWorker; iter++ {
+				marker := fmt.Sprintf("./worker-%d-iter-%d.css", workerID, iter)
+				// Retry on 409 with the reported currentVersion until our commit lands.
+				base := 3
+				landed := false
+				for attempt := 0; attempt < 64 && !landed; attempt++ {
+					payload, _ := json.Marshal(map[string]any{
+						"baseVersion": base,
+						"files":       []any{map[string]any{"path": "project/home.dc.html", "content": docWithAsset(marker)}},
+					})
+					httpReq, err := http.NewRequest(http.MethodPost, a.http.URL+"/api/artifacts/"+design.ID+"/versions", bytes.NewReader(payload))
+					if err != nil {
+						errCh <- err
+						return
+					}
+					httpReq.Header.Set("Authorization", "Bearer "+a.token)
+					httpReq.Header.Set("Content-Type", "application/json")
+					resp, err := a.http.Client().Do(httpReq)
+					if err != nil {
+						errCh <- err
+						return
+					}
+					body, readErr := io.ReadAll(resp.Body)
+					_ = resp.Body.Close()
+					if readErr != nil {
+						errCh <- readErr
+						return
+					}
+					var decoded map[string]any
+					if err := json.Unmarshal(body, &decoded); err != nil {
+						errCh <- fmt.Errorf("decode status %d: %w: %s", resp.StatusCode, err, body)
+						return
+					}
+					if resp.StatusCode == http.StatusConflict {
+						details, _ := decoded["details"].(map[string]any)
+						cur, _ := details["currentVersion"].(float64)
+						if cur < 1 {
+							errCh <- fmt.Errorf("409 missing currentVersion: %s", body)
+							return
+						}
+						base = int(cur)
+						continue
+					}
+					if resp.StatusCode != http.StatusCreated {
+						errCh <- fmt.Errorf("unexpected status %d: %s", resp.StatusCode, body)
+						return
+					}
+					diagRaw, _ := json.Marshal(decoded["diagnostics"])
+					if !strings.Contains(string(diagRaw), marker) {
+						errCh <- fmt.Errorf("worker %d iter %d: diagnostics did not match committed marker %q: %s", workerID, iter, marker, diagRaw)
+						return
+					}
+					// Ensure no other worker's asset leaked into this version's diagnostics.
+					if strings.Count(string(diagRaw), "./worker-") != 1 {
+						errCh <- fmt.Errorf("worker %d iter %d: unexpected extra worker assets in diagnostics: %s", workerID, iter, diagRaw)
+						return
+					}
+					landed = true
+				}
+				if !landed {
+					errCh <- fmt.Errorf("worker %d iter %d: commit never landed after 64 conflict retries", workerID, iter)
+					return
+				}
+			}
+		}(w)
+	}
+	// Concurrent check reader while publishers are racing.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 12; i++ {
+			httpReq, err := http.NewRequest(http.MethodPost, a.http.URL+"/api/artifacts/"+design.ID+"/check", nil)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			httpReq.Header.Set("Authorization", "Bearer "+a.token)
+			resp, err := a.http.Client().Do(httpReq)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			_, _ = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				errCh <- fmt.Errorf("concurrent check status = %d, want 200", resp.StatusCode)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+}
+
+func TestS3DefaultDesignSystemUnavailableAndNotGenerated(t *testing.T) {
+	a := newTestAPI(t)
+
+	findDiag := func(resp map[string]any, code string) map[string]any {
+		t.Helper()
+		diagsObj, ok := resp["diagnostics"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing diagnostics in response: %#v", resp)
+		}
+		items, _ := diagsObj["diagnostics"].([]any)
+		for _, item := range items {
+			m := item.(map[string]any)
+			if m["code"] == code {
+				return m
+			}
+		}
+		return nil
+	}
+
+	// 1. Soft-deleted project default DS -> create succeeds without install + ds.default_unavailable warning.
+	dsDeleted := a.create("design-system", "Deleted DS", "")
+	a.jsonRequest(http.MethodPost, "/api/projects", map[string]any{
+		"name": "Proj Deleted DS", "slug": "proj-deleted-ds", "designSystemId": dsDeleted.ID,
+	}, nil, http.StatusCreated)
+	a.jsonRequest(http.MethodDelete, "/api/artifacts/"+dsDeleted.ID, nil, nil, http.StatusOK)
+
+	_, createdDel := a.jsonRequest(http.MethodPost, "/api/artifacts", map[string]any{
+		"project": "proj-deleted-ds", "type": "design", "title": "With Deleted Default DS",
+	}, nil, http.StatusCreated)
+	artDel := createdDel["artifact"].(map[string]any)
+	if artDel["designSystemId"] != nil && artDel["designSystemId"] != "" {
+		t.Fatalf("expected no DS installed when default is soft-deleted: %#v", artDel)
+	}
+	diagDel := findDiag(createdDel, "ds.default_unavailable")
+	if diagDel == nil || diagDel["severity"] != "warning" || !strings.Contains(diagDel["message"].(string), dsDeleted.ID) || !strings.Contains(strings.ToLower(diagDel["message"].(string)), "deleted") {
+		t.Fatalf("unexpected ds.default_unavailable diagnostic for soft-deleted DS: %#v (all=%#v)", diagDel, createdDel["diagnostics"])
+	}
+
+	// Direct DB handle to set up dangling/missing and wrong-type project defaults.
+	db, err := sql.Open("sqlite", filepath.Join(a.server.homeDir, "studio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// 2. Missing project default DS -> create succeeds without install + ds.default_unavailable warning.
+	_, projMissingResp := a.jsonRequest(http.MethodPost, "/api/projects", map[string]any{
+		"name": "Proj Missing DS", "slug": "proj-missing-ds",
+	}, nil, http.StatusCreated)
+	projMissingID := projMissingResp["project"].(map[string]any)["id"].(string)
+	missingDSID := "00000000-0000-0000-0000-00000000dead"
+	if _, err := db.Exec(`PRAGMA foreign_keys=OFF`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE projects SET design_system_id = ? WHERE id = ?`, missingDSID, projMissingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA foreign_keys=ON`); err != nil {
+		t.Fatal(err)
+	}
+
+	_, createdMissing := a.jsonRequest(http.MethodPost, "/api/artifacts", map[string]any{
+		"project": "proj-missing-ds", "type": "design", "title": "With Missing Default DS",
+	}, nil, http.StatusCreated)
+	if createdMissing["artifact"].(map[string]any)["designSystemId"] != nil && createdMissing["artifact"].(map[string]any)["designSystemId"] != "" {
+		t.Fatalf("expected no DS installed when default is missing: %#v", createdMissing["artifact"])
+	}
+	diagMissing := findDiag(createdMissing, "ds.default_unavailable")
+	if diagMissing == nil || diagMissing["severity"] != "warning" || !strings.Contains(diagMissing["message"].(string), missingDSID) || !strings.Contains(strings.ToLower(diagMissing["message"].(string)), "not exist") {
+		t.Fatalf("unexpected ds.default_unavailable diagnostic for missing DS: %#v", diagMissing)
+	}
+
+	// 3. Wrong-type project default DS -> create succeeds without install + ds.default_unavailable warning.
+	wrongTypeArt := a.create("page", "Not A DS", "")
+	_, projWrongResp := a.jsonRequest(http.MethodPost, "/api/projects", map[string]any{
+		"name": "Proj Wrong Type DS", "slug": "proj-wrong-ds",
+	}, nil, http.StatusCreated)
+	projWrongID := projWrongResp["project"].(map[string]any)["id"].(string)
+	if _, err := db.Exec(`UPDATE projects SET design_system_id = ? WHERE id = ?`, wrongTypeArt.ID, projWrongID); err != nil {
+		t.Fatal(err)
+	}
+
+	_, createdWrong := a.jsonRequest(http.MethodPost, "/api/artifacts", map[string]any{
+		"project": "proj-wrong-ds", "type": "design", "title": "With Wrong Type Default DS",
+	}, nil, http.StatusCreated)
+	if createdWrong["artifact"].(map[string]any)["designSystemId"] != nil && createdWrong["artifact"].(map[string]any)["designSystemId"] != "" {
+		t.Fatalf("expected no DS installed when default is wrong type: %#v", createdWrong["artifact"])
+	}
+	diagWrong := findDiag(createdWrong, "ds.default_unavailable")
+	if diagWrong == nil || diagWrong["severity"] != "warning" || !strings.Contains(diagWrong["message"].(string), wrongTypeArt.ID) || !strings.Contains(diagWrong["message"].(string), "page") {
+		t.Fatalf("unexpected ds.default_unavailable diagnostic for wrong-type DS: %#v", diagWrong)
+	}
+
+	// 4. Un-generated design-system (missing project/tokens.css) still emits ds.not_generated, not ds.default_unavailable.
+	_, bareDSResp := a.jsonRequest(http.MethodPost, "/api/artifacts", map[string]any{
+		"type":       "design-system",
+		"title":      "Ungenerated DS",
+		"replaceAll": true,
+		"check":      false,
+		"files":      []any{map[string]any{"path": "project/tokens.json", "content": `{}`}},
+	}, nil, http.StatusCreated)
+	bareDSID := bareDSResp["artifact"].(map[string]any)["id"].(string)
+	a.jsonRequest(http.MethodPost, "/api/projects", map[string]any{
+		"name": "Proj Ungen DS", "slug": "proj-ungen-ds", "designSystemId": bareDSID,
+	}, nil, http.StatusCreated)
+
+	_, createdUngen := a.jsonRequest(http.MethodPost, "/api/artifacts", map[string]any{
+		"project": "proj-ungen-ds", "type": "design", "title": "With Ungenerated DS",
+	}, nil, http.StatusCreated)
+	if findDiag(createdUngen, "ds.default_unavailable") != nil {
+		t.Fatalf("ungenerated DS must not emit ds.default_unavailable: %#v", createdUngen["diagnostics"])
+	}
+	diagNotGen := findDiag(createdUngen, "ds.not_generated")
+	if diagNotGen == nil || diagNotGen["severity"] != "warning" || !strings.Contains(diagNotGen["message"].(string), bareDSID) {
+		t.Fatalf("expected ds.not_generated warning for ungenerated DS: %#v", createdUngen["diagnostics"])
+	}
+}
+
+func TestS3DecodeJSONSanitizesErrors(t *testing.T) {
+	a := newTestAPI(t)
+	page := a.create("page", "Decode Target", "")
+
+	cases := []struct {
+		name       string
+		rawBody    string
+		wantSubstr string
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "top-level field type error",
+			rawBody:    `{"baseVersion": "not-an-int"}`,
+			wantSubstr: `field "baseVersion" must be integer`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "invalid_request",
+		},
+		{
+			name:       "nested field type error",
+			rawBody:    `{"baseVersion": 1, "files": [{"path": 123, "content": "hi"}]}`,
+			wantSubstr: `field "files.0.path" must be string`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "invalid_request",
+		},
+		{
+			name:       "root type error",
+			rawBody:    `"just-a-string"`,
+			wantSubstr: `object`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "invalid_request",
+		},
+		{
+			name:       "syntax error",
+			rawBody:    `{"baseVersion": }`,
+			wantSubstr: `invalid JSON at offset`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "invalid_request",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, data := a.rawRequest(http.MethodPost, "/api/artifacts/"+page.ID+"/versions", []byte(tc.rawBody), map[string]string{
+				"Content-Type": "application/json",
+			})
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", resp.StatusCode, tc.wantStatus, data)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(data, &decoded); err != nil {
+				t.Fatalf("unmarshal error body: %v (%s)", err, data)
+			}
+			if decoded["code"] != tc.wantCode {
+				t.Fatalf("code = %#v, want %q", decoded["code"], tc.wantCode)
+			}
+			msg, _ := decoded["error"].(string)
+			if !strings.Contains(msg, tc.wantSubstr) {
+				t.Fatalf("error = %q, want substring %q", msg, tc.wantSubstr)
+			}
+			for _, forbidden := range []string{"Go value of type", "Go struct field", "struct {", "*int", "[]daemon."} {
+				if strings.Contains(msg, forbidden) {
+					t.Fatalf("error leaked Go type detail %q: %q", forbidden, msg)
+				}
+			}
+		})
+	}
+}
+
+func TestS3PresenterAndActivityErrorsLogged(t *testing.T) {
+	a := newTestAPI(t)
+
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// presenter.Present must log CreateLoginLink errors with artifact ID and leave loginUrl empty.
+	pres := a.server.presenter.Present(canceledCtx, auth.Principal{TokenName: "local", Actor: auth.ActorAgent}, "art-log-check", false)
+	if pres.LoginURL != "" {
+		t.Fatalf("expected empty loginUrl on CreateLoginLink error, got %q", pres.LoginURL)
+	}
+	if !strings.Contains(logBuf.String(), "art-log-check") {
+		t.Fatalf("expected presenter error log to include artifact id, got %q", logBuf.String())
+	}
+
+	logBuf.Reset()
+	// recordActivity must log failures instead of discarding them.
+	a.server.recordActivity(canceledCtx, store.ActivityInput{
+		Actor:      "agent",
+		TokenName:  "local",
+		ProjectID:  "proj-log-check",
+		ArtifactID: "art-act-check",
+		Action:     "artifact.update",
+	})
+	logged := logBuf.String()
+	if !strings.Contains(logged, "artifact.update") || !strings.Contains(logged, "art-act-check") {
+		t.Fatalf("expected recordActivity failure log to include action and artifact id, got %q", logged)
 	}
 }

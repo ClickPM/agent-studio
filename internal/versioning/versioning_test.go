@@ -915,3 +915,165 @@ func TestMigratedHomeWithLeftoversCommitAndRollback(t *testing.T) {
 		t.Fatalf("work tree after rollback = %v, want exact v1 files", workFiles)
 	}
 }
+
+func TestWithVersionDirWorkTreeHistoricalAndStale(t *testing.T) {
+	svc, s, home := newTestService(t, versioning.Limits{})
+	ctx := context.Background()
+
+	v1, err := svc.Commit(ctx, versioning.CommitRequest{
+		Kind:      "create",
+		Principal: testPrincipal,
+		Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "VersionDir"},
+		Changes:   []versioning.Change{{Path: "index.html", Content: []byte("v1-body")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v1.Artifact.ID
+	workDir := filepath.Join(home, "artifacts", id)
+
+	base1 := 1
+	if _, err := svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID:  id,
+		BaseVersion: &base1,
+		Kind:        "publish",
+		Principal:   testPrincipal,
+		Changes: []versioning.Change{
+			{Path: "index.html", Content: []byte("v2-body")},
+			{Path: "extra.txt", Content: []byte("only-in-v2")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Common path: materialized == requested == HEAD uses workDir directly (no temp dir)
+	// and holds the per-artifact lock so a concurrent commit cannot mutate workDir mid-read.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	commitDone := make(chan error, 1)
+	var seenDir string
+	var seenV2 []byte
+	go func() {
+		<-entered
+		base2 := 2
+		_, commitErr := svc.Commit(ctx, versioning.CommitRequest{
+			ArtifactID:  id,
+			BaseVersion: &base2,
+			Kind:        "publish",
+			Principal:   testPrincipal,
+			Changes:     []versioning.Change{{Path: "index.html", Content: []byte("v3-body")}},
+		})
+		commitDone <- commitErr
+	}()
+
+	err = svc.WithVersionDir(ctx, id, 2, func(dir string) error {
+		seenDir = dir
+		close(entered)
+		// Give the concurrent Commit goroutine a chance to contend on the per-artifact lock.
+		select {
+		case err := <-commitDone:
+			return fmt.Errorf("concurrent commit finished while WithVersionDir held lock: %v", err)
+		case <-time.After(30 * time.Millisecond):
+		}
+		var readErr error
+		seenV2, readErr = os.ReadFile(filepath.Join(dir, "index.html"))
+		close(release)
+		return readErr
+	})
+	if err != nil {
+		t.Fatalf("WithVersionDir(v2): %v", err)
+	}
+	<-release
+	if commitErr := <-commitDone; commitErr != nil {
+		t.Fatalf("concurrent v3 commit failed: %v", commitErr)
+	}
+	if seenDir != workDir {
+		t.Fatalf("HEAD WithVersionDir used %q, want workDir %q", seenDir, workDir)
+	}
+	if string(seenV2) != "v2-body" {
+		t.Fatalf("HEAD WithVersionDir read %q, want v2-body", seenV2)
+	}
+
+	// Historical version (v1 while HEAD is v3) uses an isolated temp dir that is removed on return.
+	var histDir string
+	if err := svc.WithVersionDir(ctx, id, 1, func(dir string) error {
+		histDir = dir
+		data, err := os.ReadFile(filepath.Join(dir, "index.html"))
+		if err != nil {
+			return err
+		}
+		if string(data) != "v1-body" {
+			return fmt.Errorf("historical v1 index.html = %q, want v1-body", data)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "extra.txt")); !os.IsNotExist(err) {
+			return fmt.Errorf("historical v1 unexpectedly contained extra.txt: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithVersionDir(v1): %v", err)
+	}
+	if histDir == "" || histDir == workDir {
+		t.Fatalf("historical WithVersionDir dir = %q, want temp dir distinct from %q", histDir, workDir)
+	}
+	if _, err := os.Stat(histDir); !os.IsNotExist(err) {
+		t.Fatalf("historical temp dir %q was not cleaned up: %v", histDir, err)
+	}
+
+	// Stale work tree: materialized_version lags behind HEAD and disk contains stale bytes.
+	if err := s.UpdateMaterializedVersion(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "index.html"), []byte("stale-disk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Requesting historical v1 while materialized_version == 1 but HEAD == 3 must still use a temp dir
+	// (never trusting a potentially dirty work tree).
+	var histWhileStaleDir string
+	if err := svc.WithVersionDir(ctx, id, 1, func(dir string) error {
+		histWhileStaleDir = dir
+		data, err := os.ReadFile(filepath.Join(dir, "index.html"))
+		if err != nil {
+			return err
+		}
+		if string(data) != "v1-body" {
+			return fmt.Errorf("v1 with stale tree got %q, want v1-body", data)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithVersionDir(v1, stale): %v", err)
+	}
+	if histWhileStaleDir == workDir {
+		t.Fatalf("historical v1 check must not trust workDir when HEAD != v1")
+	}
+
+	// Requesting HEAD (v3) while stale rebuilds the work tree and runs against workDir.
+	var rebuiltDir string
+	if err := svc.WithVersionDir(ctx, id, 3, func(dir string) error {
+		rebuiltDir = dir
+		data, err := os.ReadFile(filepath.Join(dir, "index.html"))
+		if err != nil {
+			return err
+		}
+		if string(data) != "v3-body" {
+			return fmt.Errorf("rebuilt HEAD index.html = %q, want v3-body", data)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithVersionDir(v3, stale): %v", err)
+	}
+	if rebuiltDir != workDir {
+		t.Fatalf("rebuilt HEAD WithVersionDir used %q, want workDir %q", rebuiltDir, workDir)
+	}
+	art, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if art.MaterializedVersion != 3 {
+		t.Fatalf("MaterializedVersion after stale HEAD check = %d, want 3", art.MaterializedVersion)
+	}
+
+	// Nonexistent version returns os.ErrNotExist.
+	if err := svc.WithVersionDir(ctx, id, 999, func(string) error { return nil }); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("WithVersionDir(999) err = %v, want os.ErrNotExist", err)
+	}
+}
