@@ -89,7 +89,7 @@ Host 路由：请求 `Host` 等于 public authority → app router；等于 cont
 
 ### 4.2 浏览器会话
 
-- 一次性登录链接：`POST /api/auth/login-links {next}` → `{url, expiresAt}`，链接 `/auth/login?code=<32 字节随机>&next=/a/<id>`，TTL 120 秒、单次使用，库里存 hash。`GET /auth/login` 校验后签发会话 cookie 并 `303` 到 `next`（只接受以单个 `/` 开头的相对路径，保留其查询串，如 `/a/<id>?panel=history`）。
+- 一次性登录链接：`POST /api/auth/login-links {next}` → `{url, expiresAt}`，链接 `/auth/login?code=<32 字节随机>&next=/a/<id>`，TTL 120 秒、单次使用，库里存 hash。签发新登录码时在同一事务里删除已过期或已使用的登录码，过期会话在鉴权失败和 gc 时清理，两张表都不会无限增长。`GET /auth/login` 校验后签发会话 cookie 并 `303` 到 `next`（只接受以单个 `/` 开头的相对路径，保留其查询串，如 `/a/<id>?panel=history`）。
 - 手工登录：`/login` 页粘贴 token → `POST /api/auth/session {token}`（同源 + Origin 校验）。
 - cookie：HttpOnly、SameSite=Strict、Path=/、Max-Age 30 天、滑动续期（≤5 分钟写一次 `last_seen_at`）；值为 32 字节随机，库里存 hash。`DELETE /api/auth/session` 注销。
 
@@ -464,7 +464,8 @@ Binary or large files: studio_upload then reference {path, blob}.
 - quickstart 按类型返回写作规范（`internal/guides/<type>.md`，go:embed），每个指南必须包含以下 5 个二级标题（整行精确匹配）：`## Entry`、`## Layout`、`## Design system`、`## Checks`、`## Example`；`starterFiles` 必须能通过 check（测试强制），在装有 DS 的项目里同样通过。
 - 只给 `intent` 时按关键词推荐类型，至少满足：`investor slide deck`→`slides`、`quarterly budget spreadsheet`→`sheets`、`brand color tokens design system`→`design-system`、`animated product intro video`→`motion`。
 - 支持 DS 的类型：design、slides、page、data、motion（page 的 `supportsDesignSystem` 改为 true）。DS 产物尚未 generate（无 `project/tokens.css`）时，创建照常成功但不安装，诊断给 warning `ds.not_generated`。
-- 新诊断码：`page.local_storage`（warning，page 声明 `local-storage` 能力）；raw color 仍为 `ds.raw_color`，缺失资源仍为 `design.missing_asset`（所有 HTML 入口通用）。
+- 新诊断码：`page.local_storage`（warning，page 声明 `local-storage` 能力）；`ds.default_unavailable`（warning，项目默认 DS 已删除、不存在或不是 design-system 类型，创建照常成功但不安装）；raw color 仍为 `ds.raw_color`，缺失资源仍为 `design.missing_asset`（所有 HTML 入口通用）。
+- 诊断总是针对写入产生的那个版本号计算（不是"当前工作树"），并发写入下也不会张冠李戴。
 - `DSStatus.latestVersion` = DS 产物当前版本号；`outdated = installedVersion < latestVersion`。
 
 ## 13. 迁移（v1 → v2）
