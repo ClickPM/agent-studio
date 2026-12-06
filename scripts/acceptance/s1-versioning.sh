@@ -204,6 +204,10 @@ v1 comments add "$L_DESIGN" --body "legacy comment" --author user --json >/dev/n
 BEFORE_DESIGN=$(tree_manifest "$LH/artifacts/$L_DESIGN")
 BEFORE_DOCS=$(tree_manifest "$LH/artifacts/$L_DOCS")
 BEFORE_PAGE=$(tree_manifest "$LH/artifacts/$L_PAGE")
+# v1 crash leftovers and names that violate §5.3: never imported, quarantined byte-for-byte
+printf 'partial page write' >"$LH/artifacts/$L_PAGE/.studio-write-123"
+printf 'partial data write' >"$LH/artifacts/$L_DESIGN/project/.studio-tmp-456"
+printf 'colon' >"$LH/artifacts/$L_DESIGN/project/odd:name.txt"
 
 acc_start_daemon "$LH"
 DB_HOME="$LH"
@@ -223,7 +227,17 @@ assert_eq "$(db "SELECT count(*) FROM version_files vf JOIN versions v ON v.id=v
 assert_eq "$(head_manifest "$L_DESIGN")" "$BEFORE_DESIGN" "legacy design files imported byte-for-byte (incl. binary)"
 assert_eq "$(head_manifest "$L_PAGE")" "$BEFORE_PAGE" "legacy page includes directly written file"
 assert_eq "$(head_manifest "$L_DOCS")" "$(printf '%s\n' "$BEFORE_DOCS" | grep -v '^doc/linked ' || true)" "legacy docs imported without the symlink"
-assert_eq "$(tree_manifest "$LH/artifacts/$L_DESIGN")" "$BEFORE_DESIGN" "legacy work tree untouched"
+assert_eq "$(tree_manifest "$LH/artifacts/$L_DESIGN")" "$BEFORE_DESIGN" "legacy work tree keeps every valid file, only quarantined files leave it"
+assert_eq "$(tree_manifest "$LH/artifacts/$L_PAGE")" "$BEFORE_PAGE" "legacy page work tree without the temp leftover"
+Q="$LH/migrations/v2-quarantine"
+assert_eq "$(cat "$Q/$L_PAGE/.studio-write-123")" "partial page write" "top-level v1 temp file quarantined"
+assert_eq "$(cat "$Q/$L_DESIGN/project/.studio-tmp-456")" "partial data write" "nested v1 temp file quarantined"
+assert_eq "$(cat "$Q/$L_DESIGN/project/odd:name.txt")" "colon" "invalid file name quarantined"
+for qp in "$L_PAGE .studio-write-123" "$L_DESIGN project/.studio-tmp-456" "$L_DESIGN project/odd:name.txt"; do
+  set -- $qp
+  jq -e --arg id "$1" --arg p "$2" '[.errors[] | select(.artifactId == $id and .path == $p and (.quarantinedTo | type == "string") and (.reason | length > 0))] | length == 1' "$REPORT" >/dev/null \
+    || acc_fail "report.errors lacks quarantined entry for $1:$2"
+done
 assert_eq "$(db "SELECT version_number || ':' || actor || ':' || body FROM comments WHERE artifact_id='$L_DESIGN';")" "1:user:legacy comment" "legacy comment migrated"
 check_invariants
 acc_stop_daemon

@@ -475,8 +475,9 @@ daemon 启动时自动执行（也可 `studio migrate` 手动），依据 `PRAGM
 2. 在一个事务内：建新表 → 插入默认项目 `default` → 对每个旧产物：遍历其 `root_dir`（跳过符号链接并记入报告）、文件入 blob、插入 v1（`kind=migrate, actor=system, token=system, message="Imported from Agent Studio v1"`）→ 旧评论迁入（`version_number=1`，author 为 `user`/`You` 时 `actor=user`，否则 `agent`）→ 用 SQLite 官方"建新表-复制-删旧-改名"方式替换 `artifacts`/`comments` → `user_version=2`。
 3. 工作树：`root_dir` 已是 `<home>/artifacts/<id>` 时原地保留（零拷贝，`materialized_version=1`）；否则物化到标准位置，原目录不动。
 4. 旧 `root_dir` 不存在：仍建 v1（0 文件），在报告里列出。
-5. 写 `<home>/migrations/v2-report.json`：`{artifacts, files, bytes, skippedSymlinks[], missingRoots[], errors[]}`。
-6. 失败时事务回滚，库保持 v1；已写 blob 由 GC 回收。降级不支持，按备份恢复。
+5. 不导入的普通文件一律**隔离而不删除**：v1 崩溃残留的临时文件（任意深度、基名匹配 `.studio-write-*`、`.studio-mcp-*`、`.studio-tmp-*`、`.studio-stage-*`、`.studio-frame-*`），不满足 §5.3 `ValidatePath` 的路径（冒号、反斜杠、控制字符、超深、顶层 `.studio*` 等），以及与已导入路径冲突的文件（NFC+casefold 同键、文件/目录冲突）。这些文件在**提交迁移事务之前**逐字节复制（并 fsync）到 `<home>/migrations/v2-quarantine/<artifactId>/<原相对路径>`；复制失败就中止迁移，库保持 v1，原文件不动。重跑迁移时允许覆盖同名隔离副本。事务提交后再把原文件从工作树删除；删除失败时 `materialized_version` 不置为 1，由启动时的 RepairAll 重建（此时副本已经安全）。每个文件在 `errors[]` 记一条 `{artifactId, path, reason, quarantinedTo}`，`quarantinedTo` 是隔离副本的绝对路径。FIFO、socket 等非普通文件不复制，只记 `reason`。迁移完成后工作树必须严格等于 v1 清单。
+6. 写 `<home>/migrations/v2-report.json`：`{artifacts, files, bytes, skippedSymlinks[], missingRoots[], errors[]}`。
+7. 失败时事务回滚，库保持 v1；已写 blob 由 GC 回收。降级不支持，按备份恢复。
 
 ## 14. 风险与残留
 
