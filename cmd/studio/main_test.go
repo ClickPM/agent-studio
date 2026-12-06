@@ -211,7 +211,7 @@ func TestCLITypesCreateListCheckDataCommentsExportAndSkill(t *testing.T) {
 	}
 
 	output, err = executeCLI(t, home, addr, "open", boardID, "--prefer-embedded", "--json")
-	if err != nil || !strings.Contains(output, `"opened_system_browser": false`) || !strings.Contains(output, "/a/"+boardID) {
+	if err != nil || !strings.Contains(output, `"mode": "none"`) || !strings.Contains(output, "/a/"+boardID) {
 		t.Fatalf("open embedded: %v\n%s", err, output)
 	}
 
@@ -228,7 +228,7 @@ func TestCLITypesCreateListCheckDataCommentsExportAndSkill(t *testing.T) {
 	}
 	for _, path := range installed.Installed {
 		data, err := os.ReadFile(path)
-		if err != nil || !bytes.Contains(data, []byte("ArtifactComments")) {
+		if err != nil || !bytes.Contains(data, []byte("studio mcp")) || !bytes.Contains(data, []byte("instructions")) {
 			t.Fatalf("installed skill incomplete: %v\n%s", err, data)
 		}
 	}
@@ -526,5 +526,105 @@ func TestCLITokenCommandsLoginAndTokenPriority(t *testing.T) {
 	}
 	if !strings.HasPrefix(loginRes.URL, "http://127.0.0.1:") || !strings.Contains(loginRes.URL, "/auth/login?") || loginRes.ExpiresAt == "" {
 		t.Fatalf("unexpected login response: %+v", loginRes)
+	}
+}
+
+func TestCLIRemoteHTTPOnlyProjectPublishHistoryRollback(t *testing.T) {
+	daemonHome := t.TempDir()
+	addr, _ := startCLITestDaemon(t, daemonHome)
+	tokBytes, err := os.ReadFile(filepath.Join(daemonHome, "token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimSpace(string(tokBytes))
+	serverURL := "http://" + addr
+
+	emptyHome := t.TempDir()
+	runRemote := func(args ...string) (string, error) {
+		cmd := newRootCommand()
+		full := append([]string{"--home", emptyHome, "--server", serverURL, "--token", token}, args...)
+		cmd.SetArgs(full)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		err := cmd.ExecuteContext(context.Background())
+		return out.String(), err
+	}
+
+	// studio project create & list
+	out, err := runRemote("project", "create", "Remote Proj", "--slug", "remote-proj", "--json")
+	if err != nil || !strings.Contains(out, `"slug": "remote-proj"`) {
+		t.Fatalf("project create: err=%v out=%s", err, out)
+	}
+	out, err = runRemote("project", "list", "--json")
+	if err != nil || !strings.Contains(out, `"remote-proj"`) {
+		t.Fatalf("project list: err=%v out=%s", err, out)
+	}
+
+	// studio create --project
+	out, err = runRemote("create", "page", "--project", "remote-proj", "--title", "Remote Page", "--json")
+	if err != nil || !strings.Contains(out, `"id"`) {
+		t.Fatalf("create --project: err=%v out=%s", err, out)
+	}
+
+	// studio publish --dir (create v1, including both UTF-8 text and binary blob)
+	siteDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(siteDir, "css"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(siteDir, "index.html"), []byte("<!doctype html><h1>v1</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(siteDir, "css", "app.css"), []byte("h1{color:blue}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binBytes := []byte{0x00, 0x01, 0x02, 0xfe, 0xff}
+	if err := os.WriteFile(filepath.Join(siteDir, "data.bin"), binBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err = runRemote("publish", "--type", "page", "--project", "remote-proj", "--title", "Dir Site", "--dir", siteDir, "--json")
+	if err != nil {
+		t.Fatalf("publish create: err=%v out=%s", err, out)
+	}
+	var pub1 struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	if err := json.Unmarshal([]byte(out), &pub1); err != nil || pub1.Artifact.ID == "" || pub1.Version.Number != 1 {
+		t.Fatalf("unexpected publish v1 response: err=%v out=%s", err, out)
+	}
+	if got, err := os.ReadFile(filepath.Join(daemonHome, "artifacts", pub1.Artifact.ID, "data.bin")); err != nil || !bytes.Equal(got, binBytes) {
+		t.Fatalf("binary blob from publish --dir mismatch: err=%v got=%x", err, got)
+	}
+
+	// studio publish <id> --dir (update to v2)
+	if err := os.WriteFile(filepath.Join(siteDir, "index.html"), []byte("<!doctype html><h1>v2</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runRemote("publish", pub1.Artifact.ID, "--dir", siteDir, "--message", "v2 update", "--json")
+	if err != nil || !strings.Contains(out, `"number": 2`) {
+		t.Fatalf("publish update: err=%v out=%s", err, out)
+	}
+
+	// studio history <id>
+	out, err = runRemote("history", pub1.Artifact.ID, "--from", "1", "--to", "2", "--json")
+	if err != nil || !strings.Contains(out, `"index.html"`) {
+		t.Fatalf("history: err=%v out=%s", err, out)
+	}
+
+	// studio rollback <id> 1
+	out, err = runRemote("rollback", pub1.Artifact.ID, "1", "--json")
+	if err != nil || !strings.Contains(out, `"restoredFrom": 1`) {
+		t.Fatalf("rollback: err=%v out=%s", err, out)
+	}
+
+	// Confirm emptyHome never had studio.db created
+	if _, err := os.Stat(filepath.Join(emptyHome, "studio.db")); !os.IsNotExist(err) {
+		t.Fatalf("remote CLI unexpectedly created studio.db in --home")
 	}
 }

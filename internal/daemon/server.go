@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/agent-studio/studio/internal/auth"
@@ -25,6 +26,7 @@ import (
 	"github.com/agent-studio/studio/internal/types"
 	"github.com/agent-studio/studio/internal/versioning"
 	"github.com/go-chi/chi/v5"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 )
 
 const Version = "0.1.0"
@@ -47,11 +49,12 @@ type Browser interface {
 type Config struct {
 	HomeDir         string
 	Addr            string
-	Mode            string // "local" (default) | "remote"
-	PublicURL       string // required in remote mode; auto-derived in local mode
-	ContentURL      string // required in remote mode; auto-derived in local mode
-	MaxBlobBytes    int64  // maximum size of a single blob (default blobstore.DefaultMaxSize)
-	MaxRequestBytes int64  // maximum JSON request body bytes (default DefaultMaxRequestBytes)
+	Mode            string        // "local" (default) | "remote"
+	PublicURL       string        // required in remote mode; auto-derived in local mode
+	ContentURL      string        // required in remote mode; auto-derived in local mode
+	MaxBlobBytes    int64         // maximum size of a single blob (default blobstore.DefaultMaxSize)
+	MaxRequestBytes int64         // maximum JSON request body bytes (default DefaultMaxRequestBytes)
+	IdleTimeout     time.Duration // optional clean idle exit duration (0 disables)
 	Now             func() time.Time
 	Browser         Browser
 	BrowserFactory  func(context.Context) (Browser, error)
@@ -63,6 +66,8 @@ type Server struct {
 	homeDir         string
 	mode            string
 	maxRequestBytes int64
+	idleTimeout     time.Duration
+	lastActivity    atomic.Int64
 	homeLock        *homeLock
 	store           *store.Store
 	blobs           *blobstore.Store
@@ -81,6 +86,9 @@ type Server struct {
 	appRouter     chi.Router
 	contentRouter http.Handler
 	hub           *eventHub
+	mcpOnce       sync.Once
+	mcpHTTP       *mcpserver.StreamableHTTPServer
+	mcpSessions   sync.Map // sessionID -> sanitized clientInfo agentLabel
 
 	renderMu       sync.Mutex
 	renderListener net.Listener
@@ -235,6 +243,7 @@ func New(cfg Config) (*Server, error) {
 		homeDir:         homeDir,
 		mode:            mode,
 		maxRequestBytes: maxRequestBytes,
+		idleTimeout:     cfg.IdleTimeout,
 		addr:            addr,
 		homeLock:        lock,
 		store:           index,
@@ -251,6 +260,7 @@ func New(cfg Config) (*Server, error) {
 		readyCh:         make(chan struct{}),
 	}
 	s.presenter = newPresenter(hub, authSvc, s.PublicOrigin)
+	s.touchActivity()
 	vers.SetOnCommit(s.onVersionCommit)
 	s.httpServer = &http.Server{
 		Handler:           s.Handler(),
@@ -378,7 +388,12 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
+func (s *Server) touchActivity() {
+	s.lastActivity.Store(time.Now().UnixNano())
+}
+
 func (s *Server) dispatchHost(w http.ResponseWriter, r *http.Request) {
+	s.touchActivity()
 	if r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		s.healthz(w, r)
 		return
@@ -468,12 +483,51 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 
+	s.touchActivity()
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	var idleExited atomic.Bool
+	if s.idleTimeout > 0 {
+		interval := s.idleTimeout / 4
+		if interval > time.Second {
+			interval = time.Second
+		}
+		if interval < 25*time.Millisecond {
+			interval = 25 * time.Millisecond
+		}
+		go func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					if s.hub.ClientCount() > 0 {
+						s.touchActivity()
+						continue
+					}
+					last := time.Unix(0, s.lastActivity.Load())
+					if time.Since(last) >= s.idleTimeout {
+						idleExited.Store(true)
+						cancelRun()
+						return
+					}
+				}
+			}
+		}()
+	}
+
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- s.httpServer.Serve(listener) }()
 	select {
-	case <-ctx.Done():
+	case <-runCtx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if s.mcpHTTP != nil {
+			s.mcpHTTP.CloseSessions(shutdownCtx)
+		}
 		if err := s.httpServer.Shutdown(shutdownCtx); err != nil {
 			_ = s.httpServer.Close()
 		}
@@ -481,6 +535,9 @@ func (s *Server) Start(ctx context.Context) error {
 		_ = s.Close()
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			return serveErr
+		}
+		if idleExited.Load() {
+			return nil
 		}
 		return ctx.Err()
 	case serveErr := <-serveErrors:
@@ -519,6 +576,9 @@ func (s *Server) Close() error {
 			_ = renderServer.Close()
 		}
 
+		if s.mcpHTTP != nil {
+			s.mcpHTTP.CloseSessions(context.Background())
+		}
 		s.hub.Close()
 		if closer, ok := s.browser.(interface{ Close() error }); ok {
 			s.closeErr = errors.Join(s.closeErr, closer.Close())
@@ -557,6 +617,10 @@ func (s *Server) appRoutes() chi.Router {
 
 	// One-time login link exchange (no existing credentials required, Origin rule 1 enforced).
 	r.With(s.enforceOriginHeader).Get("/auth/login", s.authLogin)
+
+	// Signed export/snapshot downloads (§7.3: 15-minute capability URL, directly curlable).
+	r.Get("/dl/{cap}/{artifactId}/{file}", s.downloadSignedExport)
+	r.Head("/dl/{cap}/{artifactId}/{file}", s.downloadSignedExport)
 
 	// Paste-token browser login (exact public Origin + non-cross-site required).
 	r.With(s.requireSameOriginWrite).Post("/api/auth/session", s.createSession)
@@ -622,6 +686,7 @@ func (s *Server) appRoutes() chi.Router {
 		r.Post("/api/artifacts/{id}/design-system/generate", s.generateDesignSystem)
 		r.Post("/api/artifacts/{id}/design-system/install", s.installDesignSystem)
 		r.Post("/api/artifacts/{id}/taste", s.tasteArtifact)
+		r.Post("/api/taste", s.tasteURL)
 		r.Post("/api/artifacts/{id}/snapshot", s.snapshotArtifact)
 		r.Post("/api/artifacts/{id}/export", s.exportArtifact)
 		r.Get("/api/artifacts/{id}/export/download", s.downloadExport)
@@ -634,14 +699,9 @@ func (s *Server) appRoutes() chi.Router {
 
 		r.Get("/ws", s.websocket)
 
-		// Streamable HTTP MCP is implemented in S4; protect the path now so it
-		// can never be reached without a valid bearer token.
-		r.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) {
-			writeError(w, http.StatusNotFound, "not_found", "MCP HTTP route not found")
-		})
-		r.HandleFunc("/mcp/*", func(w http.ResponseWriter, _ *http.Request) {
-			writeError(w, http.StatusNotFound, "not_found", "MCP HTTP route not found")
-		})
+		// Streamable HTTP MCP (§9.1): Bearer token required (cookie auth rejected with 401),
+		// Origin rules already enforced by requireAuth.
+		s.mountMCP(r)
 	})
 
 	// App host never serves artifact content bytes (/files/* or /c/* or /__studio/*).

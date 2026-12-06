@@ -5,15 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/agent-studio/studio/internal/blobstore"
+	"github.com/agent-studio/studio/internal/client"
 	"github.com/agent-studio/studio/internal/daemon"
-	mcpservice "github.com/agent-studio/studio/internal/mcp"
+	"github.com/agent-studio/studio/internal/mcpproxy"
 	"github.com/spf13/cobra"
 )
 
@@ -21,6 +20,7 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 	var open bool
 	var mode, publicURL, contentURL string
 	var maxBlobBytes, maxRequestBytes int64
+	var idleTimeout time.Duration
 	command := &cobra.Command{
 		Use: "serve", Short: "Start the HTTP/WebSocket daemon", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -36,6 +36,7 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 				ContentURL:      contentURL,
 				MaxBlobBytes:    maxBlobBytes,
 				MaxRequestBytes: maxRequestBytes,
+				IdleTimeout:     idleTimeout,
 			})
 			if err != nil {
 				return err
@@ -65,12 +66,16 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Issue per-agent tokens with: studio token create <name> --role agent\n")
 			}
 			if open && service.Mode() == daemon.ModeLocal {
-				if err := openCommandBrowser(service.URL()); err != nil {
+				if err := client.OpenSystemBrowser(service.URL()); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "could not open system browser:", err)
 				}
 			}
 			select {
 			case <-cmd.Context().Done():
+				select {
+				case <-serveErrors:
+				case <-time.After(5 * time.Second):
+				}
 				return nil
 			case err := <-serveErrors:
 				return err
@@ -83,21 +88,33 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 	command.Flags().StringVar(&contentURL, "content-url", "", "isolated content origin URL (required in remote mode)")
 	command.Flags().Int64Var(&maxBlobBytes, "max-blob-bytes", blobstore.DefaultMaxSize, "maximum size in bytes of a single uploaded blob")
 	command.Flags().Int64Var(&maxRequestBytes, "max-request-bytes", daemon.DefaultMaxRequestBytes, "maximum size in bytes of a JSON API request body")
+	command.Flags().DurationVar(&idleTimeout, "idle-timeout", 0, "exit cleanly after this idle duration with no HTTP/WS activity or workbench clients (0 disables)")
 	return command
 }
 
 func newMCPCommand(options *globalOptions) *cobra.Command {
-	return &cobra.Command{
-		Use: "mcp", Short: "Serve Agent Studio MCP tools over stdio", Args: cobra.NoArgs,
+	var agent string
+	var preferEmbedded bool
+	command := &cobra.Command{
+		Use: "mcp", Short: "Bridge Agent Studio's Streamable HTTP MCP server over stdio", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			service, err := mcpservice.New(options.mcpConfig())
+			proxy, err := mcpproxy.New(cmd.Context(), mcpproxy.Config{
+				Client:         options.clientConfig(),
+				Agent:          agent,
+				PreferEmbedded: preferEmbedded,
+				Stdin:          cmd.InOrStdin(),
+				Stdout:         cmd.OutOrStdout(),
+			})
 			if err != nil {
 				return err
 			}
-			defer service.Close()
-			return service.ServeStdio(cmd.Context())
+			defer proxy.Close()
+			return proxy.Serve(cmd.Context())
 		},
 	}
+	command.Flags().StringVar(&agent, "agent", "", "agent label to attribute MCP writes to (overrides clientInfo)")
+	command.Flags().BoolVar(&preferEmbedded, "prefer-embedded", false, "prefer embedded canvas presentation without opening a system browser")
+	return command
 }
 
 func waitForDaemonReady(ctx context.Context, service *daemon.Server, configured string, serveErrors <-chan error) (string, error) {
@@ -178,21 +195,4 @@ func removeDaemonMetadata(path string, pid int) {
 	if json.Unmarshal(data, &metadata) == nil && metadata.PID == pid {
 		_ = os.Remove(path)
 	}
-}
-
-func openCommandBrowser(target string) error {
-	var command *exec.Cmd
-	if custom := strings.TrimSpace(os.Getenv("STUDIO_OPENER")); custom != "" {
-		command = exec.Command(custom, target)
-	} else {
-		switch runtime.GOOS {
-		case "darwin":
-			command = exec.Command("open", target)
-		case "windows":
-			command = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
-		default:
-			command = exec.Command("xdg-open", target)
-		}
-	}
-	return command.Run()
 }

@@ -265,6 +265,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		s.touchActivity()
 		if msgType == websocket.TextMessage {
 			s.hub.HandleClientMessage(client, data)
 		}

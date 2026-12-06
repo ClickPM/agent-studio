@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	mcpservice "github.com/agent-studio/studio/internal/mcp"
+	"github.com/agent-studio/studio/internal/client"
 	"github.com/spf13/cobra"
 )
 
@@ -51,8 +51,16 @@ func newRootCommand() *cobra.Command {
 	root.PersistentFlags().StringVar(&options.tokenFile, "token-file", "", "file containing bearer token")
 	root.PersistentFlags().BoolVar(&options.json, "json", false, "emit machine-readable JSON")
 	root.AddCommand(newServeCommand(options), newMCPCommand(options))
-	root.AddCommand(newTokenCommand(options), newLoginCommand(options))
-	root.AddCommand(newCreateCommand(options), newListCommand(options), newOpenCommand(options), newCheckCommand(options))
+	root.AddCommand(newTokenCommand(options), newLoginCommand(options), newProjectCommand(options))
+	root.AddCommand(
+		newCreateCommand(options),
+		newPublishCommand(options),
+		newListCommand(options),
+		newOpenCommand(options),
+		newCheckCommand(options),
+		newHistoryCommand(options),
+		newRollbackCommand(options),
+	)
 	root.AddCommand(newTasteCommand(options), newSnapshotCommand(options), newExportCommand(options))
 	root.AddCommand(newDataCommand(options), newCommentsCommand(options), newTypesCommand(options), newSkillCommand(options))
 	root.AddCommand(newDSCommand(options))
@@ -71,21 +79,20 @@ func main() {
 	}
 }
 
-func (o *globalOptions) mcpConfig() mcpservice.Config {
-	return mcpservice.Config{
+func (o *globalOptions) clientConfig() client.Config {
+	return client.Config{
 		HomeDir:   o.home,
 		Addr:      o.addr,
-		DaemonURL: o.server,
+		ServerURL: o.server,
 		Token:     o.token,
 		TokenFile: o.tokenFile,
 	}
 }
 
-func withMCPService(ctx context.Context, options *globalOptions, run func(context.Context, *mcpservice.Server) error) error {
-	service, err := mcpservice.New(options.mcpConfig())
+func withClient(ctx context.Context, options *globalOptions, run func(context.Context, *client.Client) error) error {
+	c, err := client.New(options.clientConfig())
 	if err != nil {
 		return err
 	}
-	defer service.Close()
-	return run(ctx, service)
+	return run(ctx, c)
 }

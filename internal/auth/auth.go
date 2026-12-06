@@ -46,6 +46,7 @@ const (
 
 	WorkbenchContentCapTTL = 12 * time.Hour
 	RenderContentCapTTL    = 15 * time.Minute
+	DownloadCapTTL         = 15 * time.Minute
 
 	CookieNameHTTP  = "as_session"
 	CookieNameHTTPS = "__Host-as_session"
@@ -215,6 +216,17 @@ func (s *Service) SignContentCap(artifactID string, ttl time.Duration) (string, 
 // VerifyContentCap validates capToken for artifactID against the current time.
 func (s *Service) VerifyContentCap(capToken, artifactID string) bool {
 	return VerifyContentCap(s.contentKey, capToken, artifactID, s.now().UTC())
+}
+
+// SignDownloadCap signs a download capability token for (artifactID, fileName) valid for ttl.
+func (s *Service) SignDownloadCap(artifactID, fileName string, ttl time.Duration) (string, time.Time) {
+	expiresAt := s.now().UTC().Add(ttl).Truncate(time.Second)
+	return SignDownloadCap(s.contentKey, artifactID, fileName, expiresAt), expiresAt
+}
+
+// VerifyDownloadCap validates capToken for (artifactID, fileName) against the current time.
+func (s *Service) VerifyDownloadCap(capToken, artifactID, fileName string) bool {
+	return VerifyDownloadCap(s.contentKey, capToken, artifactID, fileName, s.now().UTC())
 }
 
 // CreateToken generates a new bearer token and persists only its SHA-256 hash.

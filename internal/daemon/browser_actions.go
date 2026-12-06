@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/agent-studio/studio/internal/auth"
 	"github.com/agent-studio/studio/internal/browser"
 	"github.com/agent-studio/studio/internal/exporters"
 	"github.com/agent-studio/studio/internal/store"
@@ -18,6 +20,32 @@ import (
 	"github.com/agent-studio/studio/internal/versioning"
 	"github.com/go-chi/chi/v5"
 )
+
+func (s *Server) tasteURL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := s.decodeJSON(r, &body); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if strings.TrimSpace(body.URL) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "url is required")
+		return
+	}
+	renderer, ok := s.browser.(Browser)
+	if !ok {
+		writeBrowserError(w, browser.ErrBrowserUnavailable)
+		return
+	}
+	profile, err := renderer.TasteExtract(r.Context(), body.URL)
+	if err != nil {
+		writeBrowserError(w, err)
+		return
+	}
+	tokens := browser.TasteToTokens(profile)
+	writeJSON(w, http.StatusOK, map[string]any{"profile": profile, "tokens": tokens})
+}
 
 func (s *Server) tasteArtifact(w http.ResponseWriter, r *http.Request) {
 	artifact, err := s.artifact(chi.URLParam(r, "id"))
@@ -146,7 +174,7 @@ func (s *Server) snapshotArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path": output, "size": len(data),
-		"downloadUrl": fmt.Sprintf("/api/artifacts/%s/export/download?file=snapshot.png", url.PathEscape(artifact.ID)),
+		"downloadUrl": s.signedDownloadURL(artifact.ID, "snapshot.png"),
 	})
 }
 
@@ -230,7 +258,7 @@ func (s *Server) exportArtifact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path": result.Path, "format": result.Format, "mimeType": result.MIMEType,
 		"size":        result.Size,
-		"downloadUrl": fmt.Sprintf("/api/artifacts/%s/export/download?file=%s", url.PathEscape(artifact.ID), url.QueryEscape(downloadName)),
+		"downloadUrl": s.signedDownloadURL(artifact.ID, downloadName),
 	})
 }
 
@@ -256,6 +284,38 @@ func (s *Server) prepareDownload(artifactID string, result *exporters.ExportResu
 	return name, nil
 }
 
+func (s *Server) signedDownloadURL(artifactID, fileName string) string {
+	capToken, _ := s.auth.SignDownloadCap(artifactID, fileName, auth.DownloadCapTTL)
+	return fmt.Sprintf("%s/dl/%s/%s/%s", s.PublicOrigin(), capToken, url.PathEscape(artifactID), url.PathEscape(fileName))
+}
+
+func (s *Server) downloadSignedExport(w http.ResponseWriter, r *http.Request) {
+	capToken := strings.TrimSpace(chi.URLParam(r, "cap"))
+	artifactID := strings.TrimSpace(chi.URLParam(r, "artifactId"))
+	name := chi.URLParam(r, "file")
+	if capToken == "" || artifactID == "" || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || filepath.Base(name) != name {
+		http.NotFound(w, r)
+		return
+	}
+	if !s.auth.VerifyDownloadCap(capToken, artifactID, name) {
+		http.NotFound(w, r)
+		return
+	}
+	// A soft-deleted artifact hides its exports too, even under a still-valid cap.
+	if _, err := s.artifact(artifactID); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("daemon: signed download lookup for artifact %s: %v", artifactID, err)
+		}
+		http.NotFound(w, r)
+		return
+	}
+	if err := versioning.ValidatePath(name); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.serveExportFile(w, r, artifactID, name)
+}
+
 func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
 	artifact, err := s.artifact(chi.URLParam(r, "id"))
 	if err != nil {
@@ -271,7 +331,11 @@ func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	exportDir := filepath.Join(s.homeDir, "exports", artifact.ID)
+	s.serveExportFile(w, r, artifact.ID, name)
+}
+
+func (s *Server) serveExportFile(w http.ResponseWriter, r *http.Request, artifactID, name string) {
+	exportDir := filepath.Join(s.homeDir, "exports", artifactID)
 	target := filepath.Join(exportDir, name)
 	linfo, err := os.Lstat(target)
 	if err != nil {

@@ -186,7 +186,7 @@ func defaultViewPath(artifact *types.Artifact) string {
 }
 
 func isReservedAppPath(p string) bool {
-	for _, prefix := range []string{"/api", "/files", "/c", "/__studio", "/ws", "/mcp", "/auth"} {
+	for _, prefix := range []string{"/api", "/files", "/c", "/__studio", "/ws", "/mcp", "/auth", "/dl"} {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}

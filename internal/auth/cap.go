@@ -70,6 +70,61 @@ func computeContentSig(key []byte, artifactID, expStr string) string {
 	return encoded[:contentSigChars]
 }
 
+// SignDownloadCap produces "{exp}.{sig}" for a signed export download URL
+// (/dl/{cap}/{artifactId}/{fileName}) using HMAC-SHA256 with a distinct "dl|"
+// domain separator.
+func SignDownloadCap(key []byte, artifactID, fileName string, expiresAt time.Time) string {
+	expStr := strconv.FormatInt(expiresAt.Unix(), 10)
+	sig := computeDownloadSig(key, artifactID, fileName, expStr)
+	return expStr + "." + sig
+}
+
+// VerifyDownloadCap validates a download capability token for (artifactID, fileName)
+// against now using constant-time MAC comparison.
+func VerifyDownloadCap(key []byte, capToken, artifactID, fileName string, now time.Time) bool {
+	if len(key) == 0 || artifactID == "" || fileName == "" || capToken == "" {
+		return false
+	}
+	dot := strings.IndexByte(capToken, '.')
+	if dot <= 0 || dot != strings.LastIndexByte(capToken, '.') {
+		return false
+	}
+	expStr := capToken[:dot]
+	sig := capToken[dot+1:]
+	if len(sig) != contentSigChars {
+		return false
+	}
+	for i := 0; i < len(expStr); i++ {
+		if expStr[i] < '0' || expStr[i] > '9' {
+			return false
+		}
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || exp <= 0 {
+		return false
+	}
+	expected := computeDownloadSig(key, artifactID, fileName, expStr)
+	if subtle.ConstantTimeCompare([]byte(sig), []byte(expected)) != 1 {
+		return false
+	}
+	return now.Unix() < exp
+}
+
+func computeDownloadSig(key []byte, artifactID, fileName, expStr string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("dl|"))
+	mac.Write([]byte(artifactID))
+	mac.Write([]byte("|"))
+	mac.Write([]byte(fileName))
+	mac.Write([]byte("|"))
+	mac.Write([]byte(expStr))
+	encoded := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if len(encoded) < contentSigChars {
+		return encoded
+	}
+	return encoded[:contentSigChars]
+}
+
 // EnsureContentKey loads <homeDir>/content.key if present (verifying length 32)
 // or generates a fresh 32-byte key with 0600 permissions.
 func EnsureContentKey(homeDir string) ([]byte, error) {

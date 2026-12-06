@@ -245,11 +245,13 @@ func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 	}
 	downloadResult := a.export(design.ID, "html")
 	downloadURL, _ := downloadResult["downloadUrl"].(string)
-	downloadReq, err := http.NewRequest(http.MethodGet, a.http.URL+downloadURL, nil)
+	if !strings.HasPrefix(downloadURL, a.http.URL+"/dl/") {
+		t.Fatalf("downloadUrl = %q, want absolute signed /dl/ URL under %s", downloadURL, a.http.URL)
+	}
+	downloadReq, err := http.NewRequest(http.MethodGet, downloadURL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	downloadReq.Header.Set("Authorization", "Bearer "+a.token)
 	downloadResponse, err := a.http.Client().Do(downloadReq)
 	if err != nil {
 		t.Fatal(err)

@@ -639,6 +639,7 @@ func (s *Server) setData(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Value       json.RawMessage `json:"value"`
 		BaseVersion *int            `json:"baseVersion"`
+		Message     string          `json:"message"`
 	}
 	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -663,6 +664,7 @@ func (s *Server) setData(w http.ResponseWriter, r *http.Request) {
 		ArtifactID:  artifact.ID,
 		BaseVersion: body.BaseVersion,
 		Kind:        "data",
+		Message:     body.Message,
 		Principal:   versioningPrincipal(r, ""),
 		Changes:     []versioning.Change{{Path: change.Path, Content: change.Content}},
 	})
@@ -682,6 +684,7 @@ func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Patch       map[string]any `json:"patch"`
 		BaseVersion *int           `json:"baseVersion"`
+		Message     string         `json:"message"`
 	}
 	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -711,6 +714,7 @@ func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
 			ArtifactID:  artifact.ID,
 			BaseVersion: &base,
 			Kind:        "data",
+			Message:     body.Message,
 			Principal:   principal,
 			Changes:     []versioning.Change{{Path: change.Path, Content: change.Content}},
 		}, nil
@@ -733,8 +737,18 @@ func (s *Server) deleteData(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
+	var body struct {
+		BaseVersion *int   `json:"baseVersion"`
+		Message     string `json:"message"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := s.decodeJSON(r, &body); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+	}
 	principal := versioningPrincipal(r, "")
-	res, err := s.retryCommit(r.Context(), artifact.ID, nil, func(head int) (*versioning.CommitRequest, error) {
+	res, err := s.retryCommit(r.Context(), artifact.ID, body.BaseVersion, func(head int) (*versioning.CommitRequest, error) {
 		_, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, rel)
 		exists := err == nil
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -749,6 +763,7 @@ func (s *Server) deleteData(w http.ResponseWriter, r *http.Request) {
 			ArtifactID:  artifact.ID,
 			BaseVersion: &base,
 			Kind:        "data",
+			Message:     body.Message,
 			Principal:   principal,
 			Changes:     []versioning.Change{{Path: change.Path, Delete: true}},
 		}, nil
@@ -769,6 +784,7 @@ func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Operations  *[]store.DataOperation `json:"operations"`
 		BaseVersion *int                   `json:"baseVersion"`
+		Message     string                 `json:"message"`
 	}
 	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -807,6 +823,7 @@ func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
 			ArtifactID:  artifact.ID,
 			BaseVersion: &base,
 			Kind:        "data",
+			Message:     body.Message,
 			Principal:   principal,
 			Changes:     changes,
 		}, nil
@@ -952,9 +969,10 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Body     string               `json:"body"`
-		ParentID string               `json:"parentId"`
-		Anchor   *types.CommentAnchor `json:"anchor"`
+		Body          string               `json:"body"`
+		ParentID      string               `json:"parentId"`
+		Anchor        *types.CommentAnchor `json:"anchor"`
+		VersionNumber *int                 `json:"versionNumber"`
 	}
 	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -979,9 +997,21 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		versionNum := artifact.CurrentVersion
+		if body.VersionNumber != nil {
+			if *body.VersionNumber < 1 {
+				writeError(w, http.StatusBadRequest, "invalid_request", "versionNumber must be >= 1")
+				return
+			}
+			if _, err := s.store.LoadVersionMeta(r.Context(), artifact.ID, *body.VersionNumber); err != nil {
+				writeServiceError(w, err)
+				return
+			}
+			versionNum = *body.VersionNumber
+		}
 		comment, err = s.store.AddComment(&types.Comment{
 			ArtifactID:    artifact.ID,
-			VersionNumber: artifact.CurrentVersion,
+			VersionNumber: versionNum,
 			Actor:         principal.Actor,
 			TokenName:     principal.TokenName,
 			Author:        author,

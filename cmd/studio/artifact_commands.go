@@ -6,19 +6,21 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
-	mcpservice "github.com/agent-studio/studio/internal/mcp"
+	"github.com/agent-studio/studio/internal/client"
 	"github.com/agent-studio/studio/internal/types"
 	"github.com/spf13/cobra"
 )
 
 func newCreateCommand(options *globalOptions) *cobra.Command {
-	var title, ds string
+	var title, ds, project string
 	command := &cobra.Command{
 		Use: "create <type>", Short: "Create an artifact", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.Artifact(ctx, map[string]any{"action": "create", "type": args[0], "title": title, "designSystemId": ds})
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.CreateArtifact(ctx, project, args[0], title, ds)
 				if err != nil {
 					return err
 				}
@@ -32,17 +34,83 @@ func newCreateCommand(options *globalOptions) *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&title, "title", "", "artifact title")
+	command.Flags().StringVar(&project, "project", "", "target project ID or slug")
 	command.Flags().StringVar(&ds, "ds", "", "design-system artifact ID")
 	return command
 }
 
+func newPublishCommand(options *globalOptions) *cobra.Command {
+	var typeID, dir, project, title, message, ds string
+	var baseVersion int
+	var replaceAll, noCheck, preferEmbedded bool
+	command := &cobra.Command{
+		Use:   "publish [<id>]",
+		Short: "Publish a directory as a new artifact or a new version of an existing artifact",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var artifactID string
+			if len(args) == 1 {
+				artifactID = strings.TrimSpace(args[0])
+			}
+			var basePtr *int
+			if cmd.Flags().Changed("base-version") {
+				basePtr = &baseVersion
+			}
+			var checkPtr *bool
+			if noCheck {
+				v := false
+				checkPtr = &v
+			}
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.PublishDirectory(ctx, client.PublishDirOptions{
+					ArtifactID:     artifactID,
+					Project:        project,
+					Type:           typeID,
+					Title:          title,
+					DesignSystemID: ds,
+					Dir:            dir,
+					Message:        message,
+					BaseVersion:    basePtr,
+					ReplaceAll:     replaceAll,
+					Check:          checkPtr,
+					PreferEmbedded: preferEmbedded,
+				})
+				if err != nil {
+					return err
+				}
+				if options.json {
+					return writeCommandJSON(cmd, result)
+				}
+				artifact := artifactFromResult(result)
+				verNum := versionNumberFromResult(result)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\tv%d\t%s\n", artifact.ID, verNum, artifact.Title)
+				return nil
+			})
+		},
+	}
+	command.Flags().StringVar(&typeID, "type", "", "artifact type ID (required when creating)")
+	command.Flags().StringVar(&dir, "dir", "", "local directory to publish (required)")
+	command.Flags().StringVar(&project, "project", "", "target project ID or slug")
+	command.Flags().StringVar(&title, "title", "", "artifact title")
+	command.Flags().StringVar(&ds, "ds", "", "design-system artifact ID")
+	command.Flags().StringVar(&message, "message", "", "version commit message")
+	command.Flags().IntVar(&baseVersion, "base-version", 0, "expected current version for optimistic locking")
+	command.Flags().BoolVar(&replaceAll, "replace-all", false, "replace entire manifest with directory contents")
+	command.Flags().BoolVar(&noCheck, "no-check", false, "skip conformance check")
+	command.Flags().BoolVar(&preferEmbedded, "prefer-embedded", false, "prefer embedded presentation")
+	_ = command.MarkFlagRequired("dir")
+	return command
+}
+
 func newListCommand(options *globalOptions) *cobra.Command {
-	var typeID string
+	var project, typeID, query string
+	var includeDeleted bool
+	var limit int
 	command := &cobra.Command{
 		Use: "list", Short: "List artifacts", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.Artifact(ctx, map[string]any{"action": "list", "type": typeID})
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.ListArtifacts(ctx, project, typeID, query, includeDeleted, limit)
 				if err != nil {
 					return err
 				}
@@ -56,7 +124,11 @@ func newListCommand(options *globalOptions) *cobra.Command {
 			})
 		},
 	}
+	command.Flags().StringVar(&project, "project", "", "filter by project ID or slug")
 	command.Flags().StringVar(&typeID, "type", "", "filter by artifact type")
+	command.Flags().StringVar(&query, "query", "", "filter by title substring")
+	command.Flags().BoolVar(&includeDeleted, "include-deleted", false, "include soft-deleted artifacts")
+	command.Flags().IntVar(&limit, "limit", 0, "maximum results to return")
 	return command
 }
 
@@ -65,15 +137,30 @@ func newOpenCommand(options *globalOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use: "open <id>", Short: "Open an artifact in the workbench", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.Artifact(ctx, map[string]any{"action": "open", "id": args[0], "preferEmbedded": preferEmbedded})
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.OpenArtifact(ctx, args[0], preferEmbedded)
 				if err != nil {
 					return err
+				}
+				if !preferEmbedded {
+					if presented, ok := result["presented"].(map[string]any); ok {
+						if mode, _ := presented["mode"].(string); mode == "none" {
+							target, _ := presented["loginUrl"].(string)
+							if target == "" {
+								target, _ = result["viewUrl"].(string)
+							}
+							if target != "" {
+								if openErr := c.OpenBrowser(target); openErr != nil {
+									fmt.Fprintln(cmd.ErrOrStderr(), "could not open system browser:", openErr)
+								}
+							}
+						}
+					}
 				}
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), result.(map[string]any)["view_url"])
+				fmt.Fprintln(cmd.OutOrStdout(), result["viewUrl"])
 				return nil
 			})
 		},
@@ -83,11 +170,12 @@ func newOpenCommand(options *globalOptions) *cobra.Command {
 }
 
 func newCheckCommand(options *globalOptions) *cobra.Command {
-	return &cobra.Command{
+	var versionNum int
+	command := &cobra.Command{
 		Use: "check <id>", Short: "Run artifact conformance checks", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.Artifact(ctx, map[string]any{"action": "check", "id": args[0]})
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.CheckArtifact(ctx, args[0], versionNum)
 				if err != nil {
 					return err
 				}
@@ -99,7 +187,7 @@ func newCheckCommand(options *globalOptions) *cobra.Command {
 					for _, diagnostic := range diagnosticsFromResult(result) {
 						fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s: %s\n", diagnostic.Severity, diagnostic.File, diagnostic.Code, diagnostic.Message)
 					}
-					if m, ok := result.(map[string]any); ok && m["passed"] == true {
+					if result["passed"] == true {
 						fmt.Fprintln(cmd.OutOrStdout(), "passed")
 					}
 				}
@@ -114,6 +202,144 @@ func newCheckCommand(options *globalOptions) *cobra.Command {
 			})
 		},
 	}
+	command.Flags().IntVar(&versionNum, "version", 0, "check a specific historical version")
+	return command
+}
+
+func newHistoryCommand(options *globalOptions) *cobra.Command {
+	var limit, before, fromVer, toVer int
+	command := &cobra.Command{
+		Use: "history <id>", Short: "Show version history (and optional diff) for an artifact", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.History(ctx, args[0], limit, before, fromVer, toVer)
+				if err != nil {
+					return err
+				}
+				if options.json {
+					return writeCommandJSON(cmd, result)
+				}
+				data, _ := json.Marshal(result)
+				var parsed struct {
+					Versions []struct {
+						Number     int    `json:"number"`
+						Kind       string `json:"kind"`
+						TokenName  string `json:"tokenName"`
+						AgentLabel string `json:"agentLabel"`
+						Message    string `json:"message"`
+					} `json:"versions"`
+				}
+				_ = json.Unmarshal(data, &parsed)
+				for _, v := range parsed.Versions {
+					fmt.Fprintf(cmd.OutOrStdout(), "v%d\t%s\t%s\t%s\t%s\n", v.Number, v.Kind, v.TokenName, v.AgentLabel, v.Message)
+				}
+				return nil
+			})
+		},
+	}
+	command.Flags().IntVar(&limit, "limit", 0, "maximum versions to return")
+	command.Flags().IntVar(&before, "before", 0, "return versions strictly older than this version number")
+	command.Flags().IntVar(&fromVer, "from", 0, "base version for diff")
+	command.Flags().IntVar(&toVer, "to", 0, "target version for diff")
+	return command
+}
+
+func newRollbackCommand(options *globalOptions) *cobra.Command {
+	var baseVersion int
+	var message string
+	command := &cobra.Command{
+		Use: "rollback <id> <version>", Short: "Restore an artifact to an earlier version", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			toVersion, err := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(args[1]), "v"))
+			if err != nil || toVersion < 1 {
+				return fmt.Errorf("version must be a positive integer")
+			}
+			var basePtr *int
+			if cmd.Flags().Changed("base-version") {
+				basePtr = &baseVersion
+			}
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.Rollback(ctx, args[0], toVersion, basePtr, message)
+				if err != nil {
+					return err
+				}
+				if options.json {
+					return writeCommandJSON(cmd, result)
+				}
+				verNum := versionNumberFromResult(result)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\tv%d\trestored from v%d\n", args[0], verNum, toVersion)
+				return nil
+			})
+		},
+	}
+	command.Flags().IntVar(&baseVersion, "base-version", 0, "expected current version for optimistic locking")
+	command.Flags().StringVar(&message, "message", "", "rollback message")
+	return command
+}
+
+func newProjectCommand(options *globalOptions) *cobra.Command {
+	command := &cobra.Command{Use: "project", Short: "Manage Agent Studio projects"}
+
+	listCmd := &cobra.Command{
+		Use: "list", Short: "List projects", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.ListProjects(ctx)
+				if err != nil {
+					return err
+				}
+				if options.json {
+					return writeCommandJSON(cmd, result)
+				}
+				data, _ := json.Marshal(result)
+				var parsed struct {
+					Projects []types.Project `json:"projects"`
+				}
+				_ = json.Unmarshal(data, &parsed)
+				for _, p := range parsed.Projects {
+					fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%d\n", p.Slug, p.Name, p.ArtifactCount)
+				}
+				return nil
+			})
+		},
+	}
+
+	var nameFlag, slug, description, ds string
+	createCmd := &cobra.Command{
+		Use: "create [<name>]", Short: "Create a project", Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := strings.TrimSpace(nameFlag)
+			if len(args) == 1 && name == "" {
+				name = strings.TrimSpace(args[0])
+			}
+			if name == "" {
+				return fmt.Errorf("project name is required")
+			}
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.CreateProject(ctx, name, slug, description, ds)
+				if err != nil {
+					return err
+				}
+				if options.json {
+					return writeCommandJSON(cmd, result)
+				}
+				data, _ := json.Marshal(result)
+				var parsed struct {
+					Project types.Project `json:"project"`
+				}
+				_ = json.Unmarshal(data, &parsed)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", parsed.Project.ID, parsed.Project.Slug, parsed.Project.Name)
+				return nil
+			})
+		},
+	}
+	createCmd.Flags().StringVar(&nameFlag, "name", "", "project name")
+	createCmd.Flags().StringVar(&slug, "slug", "", "optional project slug")
+	createCmd.Flags().StringVar(&description, "description", "", "project description")
+	createCmd.Flags().StringVar(&ds, "ds", "", "default design-system artifact ID")
+
+	command.AddCommand(listCmd, createCmd)
+	return command
 }
 
 func newTasteCommand(options *globalOptions) *cobra.Command {
@@ -121,8 +347,8 @@ func newTasteCommand(options *globalOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use: "taste <url>", Short: "Extract design tokens from a rendered page", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.TasteURL(ctx, args[0], apply)
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.Taste(ctx, args[0], apply)
 				if err != nil {
 					return err
 				}
@@ -145,33 +371,38 @@ func newTasteCommand(options *globalOptions) *cobra.Command {
 }
 
 func newSnapshotCommand(options *globalOptions) *cobra.Command {
-	var output string
+	var output, relPath, theme string
 	var width, height int
-	var theme string
 	command := &cobra.Command{
 		Use: "snapshot <id>", Short: "Capture an artifact PNG", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.Artifact(ctx, map[string]any{"action": "snapshot", "id": args[0], "width": width, "height": height, "theme": theme})
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.Snapshot(ctx, args[0], relPath, width, height, theme)
 				if err != nil {
 					return err
 				}
-				path, _ := result.(map[string]any)["path"].(string)
-				if output != "" && path != "" {
-					if err := copyFile(path, output); err != nil {
+				if output != "" {
+					dlURL, _ := result["downloadUrl"].(string)
+					if _, err := c.DownloadURLToFile(ctx, dlURL, output); err != nil {
 						return err
 					}
-					path = output
+					result["path"] = output
+					result["savedTo"] = output
 				}
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), path)
+				if p, _ := result["path"].(string); p != "" {
+					fmt.Fprintln(cmd.OutOrStdout(), p)
+				} else {
+					fmt.Fprintln(cmd.OutOrStdout(), result["downloadUrl"])
+				}
 				return nil
 			})
 		},
 	}
-	command.Flags().StringVar(&output, "out", "", "copy the PNG to this path")
+	command.Flags().StringVar(&output, "out", "", "download the PNG to this local path")
+	command.Flags().StringVar(&relPath, "path", "", "optional entry file path")
 	command.Flags().IntVar(&width, "width", 0, "viewport width")
 	command.Flags().IntVar(&height, "height", 0, "viewport height")
 	command.Flags().StringVar(&theme, "theme", "", "theme query value")
@@ -179,35 +410,47 @@ func newSnapshotCommand(options *globalOptions) *cobra.Command {
 }
 
 func newExportCommand(options *globalOptions) *cobra.Command {
-	var format, output, theme string
+	var format, output, theme, sheetName string
 	var width, height, fps int
 	var duration float64
+	var landscape bool
 	command := &cobra.Command{
 		Use: "export <id>", Short: "Export an artifact", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.Artifact(ctx, map[string]any{
-					"action": "export", "id": args[0], "format": format, "outputPath": output,
-					"width": width, "height": height, "fps": fps, "durationSec": duration, "theme": theme,
-				})
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.Export(ctx, args[0], format, width, height, fps, duration, theme, landscape, sheetName)
 				if err != nil {
 					return err
+				}
+				if output != "" {
+					dlURL, _ := result["downloadUrl"].(string)
+					if _, err := c.DownloadURLToFile(ctx, dlURL, output); err != nil {
+						return err
+					}
+					result["path"] = output
+					result["savedTo"] = output
 				}
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), result.(map[string]any)["path"])
+				if p, _ := result["path"].(string); p != "" {
+					fmt.Fprintln(cmd.OutOrStdout(), p)
+				} else {
+					fmt.Fprintln(cmd.OutOrStdout(), result["downloadUrl"])
+				}
 				return nil
 			})
 		},
 	}
 	command.Flags().StringVar(&format, "format", "", "export format (required)")
-	command.Flags().StringVar(&output, "out", "", "output file or directory")
+	command.Flags().StringVar(&output, "out", "", "download export to this local file path")
 	command.Flags().IntVar(&width, "width", 0, "render width")
 	command.Flags().IntVar(&height, "height", 0, "render height")
 	command.Flags().IntVar(&fps, "fps", 0, "motion frames per second")
 	command.Flags().Float64Var(&duration, "duration", 0, "motion duration in seconds")
 	command.Flags().StringVar(&theme, "theme", "", "theme query value")
+	command.Flags().BoolVar(&landscape, "landscape", false, "landscape PDF layout")
+	command.Flags().StringVar(&sheetName, "sheet-name", "", "spreadsheet sheet name")
 	_ = command.MarkFlagRequired("format")
 	return command
 }
@@ -219,6 +462,17 @@ func artifactFromResult(value any) types.Artifact {
 	}
 	_ = json.Unmarshal(data, &wrapper)
 	return wrapper.Artifact
+}
+
+func versionNumberFromResult(value any) int {
+	data, _ := json.Marshal(value)
+	var wrapper struct {
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	_ = json.Unmarshal(data, &wrapper)
+	return wrapper.Version.Number
 }
 
 func artifactsFromResult(value any) []types.Artifact {
@@ -283,15 +537,4 @@ func writeJSONFile(path string, value any) error {
 		return err
 	}
 	return os.WriteFile(path, append(data, '\n'), 0o644)
-}
-
-func copyFile(source, destination string) error {
-	data, err := os.ReadFile(source)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(destination, data, 0o644)
 }

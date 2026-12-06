@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	mcpservice "github.com/agent-studio/studio/internal/mcp"
+	"github.com/agent-studio/studio/internal/client"
 	"github.com/spf13/cobra"
 )
 
@@ -16,8 +16,8 @@ func newTokenCommand(options *globalOptions) *cobra.Command {
 	createCmd := &cobra.Command{
 		Use: "create <name>", Short: "Create a new bearer token", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.CreateToken(ctx, args[0], role)
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.CreateToken(ctx, args[0], role)
 				if err != nil {
 					return err
 				}
@@ -35,8 +35,8 @@ func newTokenCommand(options *globalOptions) *cobra.Command {
 	listCmd := &cobra.Command{
 		Use: "list", Short: "List bearer tokens", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.ListTokens(ctx, includeRevoked)
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.ListTokens(ctx, includeRevoked)
 				if err != nil {
 					return err
 				}
@@ -65,8 +65,8 @@ func newTokenCommand(options *globalOptions) *cobra.Command {
 	revokeCmd := &cobra.Command{
 		Use: "revoke <name>", Short: "Revoke an active bearer token", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.RevokeToken(ctx, args[0])
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.RevokeToken(ctx, args[0])
 				if err != nil {
 					return err
 				}
@@ -89,14 +89,14 @@ func newLoginCommand(options *globalOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use: "login", Short: "Create (and optionally open) a single-use browser login link", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-				result, err := service.CreateLoginLink(ctx, next)
+			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+				result, err := c.CreateLoginLink(ctx, next)
 				if err != nil {
 					return err
 				}
 				linkURL, _ := result["url"].(string)
 				if !noOpen && linkURL != "" {
-					if err := openCommandBrowser(linkURL); err != nil {
+					if err := c.OpenBrowser(linkURL); err != nil {
 						fmt.Fprintln(cmd.ErrOrStderr(), "could not open system browser:", err)
 					}
 				}

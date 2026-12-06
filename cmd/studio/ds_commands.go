@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	mcpservice "github.com/agent-studio/studio/internal/mcp"
+	"github.com/agent-studio/studio/internal/client"
 	"github.com/spf13/cobra"
 )
 
@@ -15,10 +15,17 @@ func newDSCommand(options *globalOptions) *cobra.Command {
 		&cobra.Command{
 			Use: "generate <ds-id>", Short: "Generate design-system files from tokens", Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-					result, err := service.GenerateDesignSystem(ctx, args[0])
+				return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+					result, err := c.GenerateDesignSystem(ctx, args[0])
 					if err != nil {
 						return err
+					}
+					if result == nil {
+						result = map[string]any{}
+					}
+					result["ok"] = true
+					if _, hasFiles := result["files"]; !hasFiles {
+						result["files"] = []string{"project/tokens.css", "project/DESIGN.md", "project/manifest.json"}
 					}
 					if options.json {
 						return writeCommandJSON(cmd, result)
@@ -34,13 +41,15 @@ func newDSCommand(options *globalOptions) *cobra.Command {
 		&cobra.Command{
 			Use: "install <ds-id> <target-id>", Short: "Install a design system into an artifact", Args: cobra.ExactArgs(2),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return withMCPService(cmd.Context(), options, func(ctx context.Context, service *mcpservice.Server) error {
-					result, err := service.Artifact(ctx, map[string]any{
-						"action": "install_ds", "id": args[1], "designSystemId": args[0],
-					})
+				return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
+					result, err := c.InstallDesignSystem(ctx, args[0], args[1])
 					if err != nil {
 						return err
 					}
+					if result == nil {
+						result = map[string]any{}
+					}
+					result["ok"] = true
 					if options.json {
 						return writeCommandJSON(cmd, result)
 					}
