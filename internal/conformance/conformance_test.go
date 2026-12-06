@@ -83,6 +83,118 @@ func TestSlidesChecksNestedDCFiles(t *testing.T) {
 	}
 }
 
+func TestMissingLocalAssets(t *testing.T) {
+	root := newDCFixture(t)
+	writeFile(t, root, "project/home.dc.html", `<html>
+<head>
+  <link rel="stylesheet" href=" ./tokens.css ">
+  <script src="./missing.js"></script>
+</head>
+<body><x-dc><p>Hello</p></x-dc></body>
+</html>`)
+	diagnostics, err := conformance.CheckArtifact(root, types.TypeDesign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countCode(diagnostics, "design.missing_asset"); got != 2 {
+		t.Fatalf("want two missing asset diagnostics, got %d: %+v", got, diagnostics)
+	}
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Code != "design.missing_asset" {
+			continue
+		}
+		if diagnostic.Severity != "warning" || diagnostic.File != "project/home.dc.html" || diagnostic.Line < 3 || diagnostic.Column != 3 || diagnostic.Fix == "" {
+			t.Errorf("incomplete missing asset diagnostic: %+v", diagnostic)
+		}
+	}
+}
+
+func TestExistingDesignAndSlidesAssets(t *testing.T) {
+	t.Run("design", func(t *testing.T) {
+		root := newDCFixture(t)
+		writeFile(t, root, "project/tokens.css", ":root { --color-primary: #155eef; }\n")
+		writeFile(t, root, "project/home.dc.html", `<html><head><link rel="stylesheet" href="./tokens.css?v=1#theme"></head><body><x-dc><p>Hello</p></x-dc></body></html>`)
+		diagnostics, err := conformance.CheckArtifact(root, types.TypeDesign)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := countCode(diagnostics, "design.missing_asset"); got != 0 {
+			t.Errorf("existing design asset flagged: %+v", diagnostics)
+		}
+	})
+	t.Run("slides", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "project/tokens.css", ":root { --color-primary: #155eef; }\n")
+		writeFile(t, root, "project/slides/slide-01.dc.html", `<html><head><link rel="stylesheet" href="../tokens.css"></head><body><x-dc><p>Slide</p></x-dc></body></html>`)
+		diagnostics, err := conformance.CheckArtifact(root, types.TypeSlides)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := countCode(diagnostics, "design.missing_asset"); got != 0 {
+			t.Errorf("existing slides asset flagged: %+v", diagnostics)
+		}
+	})
+	t.Run("root relative", func(t *testing.T) {
+		root := newDCFixture(t)
+		writeFile(t, root, "project/tokens.css", ":root { --color-primary: #155eef; }\n")
+		writeFile(t, root, "project/home.dc.html", `<html><head><link rel="stylesheet" href="/project/tokens.css"></head><body><x-dc><p>Hello</p></x-dc></body></html>`)
+		diagnostics, err := conformance.CheckArtifact(root, types.TypeDesign)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := countCode(diagnostics, "design.missing_asset"); got != 0 {
+			t.Errorf("root-relative asset flagged: %+v", diagnostics)
+		}
+	})
+}
+
+func TestMissingAssetFallbacksAndExternalURLsAreIgnored(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "project/slides/slide-01.dc.html", `<html><head>
+<script src="./support.js"></script>
+<script src="../support.js?v=1#runtime"></script>
+<link rel="stylesheet" href="https://example.com/tokens.css">
+<link rel="stylesheet" href="http://example.com/tokens.css">
+<script src="//cdn.example.com/runtime.js"></script>
+<script src="data:text/javascript,void(0)"></script>
+<link rel="stylesheet" href="blob:https://example.com/id">
+<link rel="stylesheet" href="mailto:design@example.com">
+<link rel="stylesheet" href="tel:+123456789">
+<script src="javascript:void(0)"></script>
+<link rel="stylesheet" href="#theme">
+</head><body><x-dc><p>Slide</p></x-dc></body></html>`)
+	diagnostics, err := conformance.CheckArtifact(root, types.TypeSlides)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countCode(diagnostics, "design.missing_asset"); got != 0 {
+		t.Errorf("ignored asset references flagged: %+v", diagnostics)
+	}
+}
+
+func TestMissingAssetsRejectDirectoriesAndRootEscapes(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "artifact")
+	if err := os.MkdirAll(filepath.Join(root, "project", "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(parent, "outside.css")
+	if err := os.WriteFile(outside, []byte("body {}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "project/home.dc.html", `<html><head>
+<link rel="stylesheet" href="./assets">
+<link rel="stylesheet" href="../../outside.css">
+</head><body><x-dc><p>Hello</p></x-dc></body></html>`)
+	diagnostics, err := conformance.CheckArtifact(root, types.TypeDesign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countCode(diagnostics, "design.missing_asset"); got != 2 {
+		t.Fatalf("directory and escaping references should be flagged: %+v", diagnostics)
+	}
+}
+
 func TestWCAGContrastThresholds(t *testing.T) {
 	tests := []struct {
 		name                         string

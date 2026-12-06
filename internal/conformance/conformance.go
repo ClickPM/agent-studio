@@ -45,6 +45,7 @@ func CheckArtifact(rootDir string, typeID types.ArtifactTypeID) ([]types.Diagnos
 			diagnostics = append(diagnostics, checkRawColors(rootDir, allow)...)
 		}
 		diagnostics = append(diagnostics, checkBaseline(rootDir, allow)...)
+		diagnostics = append(diagnostics, checkMissingAssets(rootDir)...)
 	case types.TypeDesignSystem:
 		diagnostics, err = checkDesignSystem(rootDir)
 	case types.TypePage:

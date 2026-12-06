@@ -283,6 +283,22 @@ export const SUPPORT_JS_SOURCE = String.raw`(function () {
     if (data.type === 'dc:mode') setMode(data.mode);
   }
 
+  function toggleArtboards(goto) {
+    var scope = goto.closest('x-dc') || document;
+    var slug = goto.getAttribute('data-goto') || '';
+    var boards = scope.querySelectorAll('[data-artboard]');
+    var found = false;
+    var i;
+    for (i = 0; i < boards.length; i += 1) {
+      if (boards[i].getAttribute('data-artboard') === slug) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return;
+    for (i = 0; i < boards.length; i += 1) boards[i].hidden = boards[i].getAttribute('data-artboard') !== slug;
+  }
+
   function onClick(event) {
     if (Date.now() < suppressClickUntil) return;
     var target = event.target;
@@ -291,6 +307,7 @@ export const SUPPORT_JS_SOURCE = String.raw`(function () {
     if (mode === 'play' && goto) {
       event.preventDefault();
       post({ type: 'dc:goto', target: goto.getAttribute('data-goto') || '' });
+      if (!window.parent || window.parent === window) toggleArtboards(goto);
       return;
     }
     if (mode === 'edit' || mode === 'inspect') {
@@ -344,6 +361,10 @@ export const SUPPORT_JS_SOURCE = String.raw`(function () {
   }
 
   function boot() {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot, { once: true });
+      return;
+    }
     var props = collectProps();
     var roots = document.querySelectorAll('x-dc');
     for (var i = 0; i < roots.length; i += 1) renderBindings(roots[i], props);
@@ -362,6 +383,5 @@ export const SUPPORT_JS_SOURCE = String.raw`(function () {
   }
 
   window.addEventListener('message', onMessage, false);
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
-  else boot();
+  boot();
 })();`;

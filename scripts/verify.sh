@@ -104,15 +104,30 @@ studio_cli() {
 
 DS_JSON=$(studio_cli create design-system --title "Smoke Design System" --json)
 DS_ID=$(printf '%s' "$DS_JSON" | jq -er '.artifact.id')
+studio_cli ds generate "$DS_ID" --json | jq -e '.ok == true' >/dev/null
 studio_cli check "$DS_ID" --json | jq -e '.passed == true' >/dev/null
 
-DESIGN_JSON=$(studio_cli create design --title "Smoke Design" --ds "$DS_ID" --json)
+DESIGN_JSON=$(studio_cli create design --title "Smoke Design" --json)
 DESIGN_ID=$(printf '%s' "$DESIGN_JSON" | jq -er '.artifact.id')
+studio_cli ds install "$DS_ID" "$DESIGN_ID" --json | jq -e '.ok == true' >/dev/null
 studio_cli check "$DESIGN_ID" --json | jq -e '.passed == true' >/dev/null
 DESIGN_HTML="$SMOKE_HOME/design.html"
 studio_cli export "$DESIGN_ID" --format figma-html --out "$DESIGN_HTML" --json | jq -e --arg path "$DESIGN_HTML" '.path == $path' >/dev/null
 test -s "$DESIGN_HTML"
 grep -qi '<html' "$DESIGN_HTML"
+
+DESIGN_STANDALONE_HTML="$SMOKE_HOME/design-standalone.html"
+studio_cli export "$DESIGN_ID" --format html --out "$DESIGN_STANDALONE_HTML" --json | jq -e --arg path "$DESIGN_STANDALONE_HTML" '.path == $path' >/dev/null
+test -s "$DESIGN_STANDALONE_HTML"
+grep -qi '<html' "$DESIGN_STANDALONE_HTML"
+grep -q 'data-studio-tokens' "$DESIGN_STANDALONE_HTML"
+grep -qF '[data-theme="dark"]' "$DESIGN_STANDALONE_HTML"
+perl -0777 -ne 'while (/<style\b[^>]*>(.*?)<\/style>/sg) { print "$1\n" }' "$DESIGN_STANDALONE_HTML" >"$SMOKE_HOME/design-standalone-styles.css"
+test -s "$SMOKE_HOME/design-standalone-styles.css"
+if grep -qE '&#34;|&#39;|&gt;' "$SMOKE_HOME/design-standalone-styles.css"; then
+  echo "FAIL: standalone HTML style blocks contain escaped CSS entities" >&2
+  exit 1
+fi
 
 BOARD_JSON=$(studio_cli create whiteboard --title "Smoke Whiteboard" --json)
 BOARD_ID=$(printf '%s' "$BOARD_JSON" | jq -er '.artifact.id')

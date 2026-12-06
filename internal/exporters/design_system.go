@@ -20,7 +20,7 @@ func (m *Manager) exportDesignSystem(ctx context.Context, req ExportRequest, out
 	case "zip":
 		return zipDirectory(ctx, req.RootDir, outputPath)
 	case "css":
-		path := firstExisting(filepath.Join(projectDir, "tokens.css"), filepath.Join(projectDir, "styles", "tokens.css"))
+		path := firstExisting(filepath.Join(projectDir, "design-system", "tokens.css"), filepath.Join(projectDir, "tokens.css"), filepath.Join(projectDir, "styles", "tokens.css"))
 		if path != "" {
 			data, err := os.ReadFile(path)
 			if err != nil {

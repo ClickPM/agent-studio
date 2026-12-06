@@ -151,6 +151,42 @@ func TestMCPToolRegistrationAndArtifactActions(t *testing.T) {
 	}
 }
 
+func TestMCPGenerateDesignSystemDirect(t *testing.T) {
+	service := newMCPTestService(t)
+	created := callTool(t, service.HandleArtifact, map[string]any{"action": "create", "type": "design-system", "title": "Direct Generation"})
+	dsID := artifactIDFromMCP(t, created)
+	dsRoot := filepath.Join(service.HomeDir(), "artifacts", dsID)
+	tokens := []byte(`{"name":"Direct Generation","themes":{"light":{"colors":{"primary":"#0f766e"}}}}` + "\n")
+	if err := os.WriteFile(filepath.Join(dsRoot, "project", "tokens.json"), tokens, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	value, err := service.GenerateDesignSystem(context.Background(), dsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, ok := value.(map[string]any)
+	if !ok || result["ok"] != true || result["id"] != dsID {
+		t.Fatalf("unexpected generate response: %#v", value)
+	}
+	files, ok := result["files"].([]string)
+	if !ok || len(files) != 3 {
+		t.Fatalf("unexpected generated files: %#v", result["files"])
+	}
+	css, err := os.ReadFile(filepath.Join(dsRoot, "project", "tokens.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), "#0f766e") {
+		t.Fatalf("generated CSS does not contain updated primary color:\n%s", css)
+	}
+
+	design := callTool(t, service.HandleArtifact, map[string]any{"action": "create", "type": "design", "title": "Not a Design System"})
+	designID := artifactIDFromMCP(t, design)
+	if _, err := service.GenerateDesignSystem(context.Background(), designID); err == nil || err.Error() != "artifact is not a design-system" {
+		t.Fatalf("generate non-design-system error = %v", err)
+	}
+}
+
 func TestMCPArtifactDataAndComments(t *testing.T) {
 	service := newMCPTestService(t)
 	created := callTool(t, service.HandleArtifact, map[string]any{"action": "create", "type": "data", "title": "MCP Data", "sessionId": "session-data"})
@@ -236,10 +272,11 @@ func TestMCPOpenPreferEmbeddedAndSystemBrowser(t *testing.T) {
 	var viewCalls int32
 	var openCalls int32
 	var starterCalls int32
+	home := t.TempDir()
 	daemonServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {
 			atomic.AddInt32(&healthCalls, 1)
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "home": home})
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/a/") {
@@ -251,7 +288,6 @@ func TestMCPOpenPreferEmbeddedAndSystemBrowser(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer daemonServer.Close()
-	home := t.TempDir()
 	creator, err := New(Config{HomeDir: home})
 	if err != nil {
 		t.Fatal(err)

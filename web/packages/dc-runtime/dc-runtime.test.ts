@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   evaluateHole,
   interpolateHoles,
@@ -60,6 +60,11 @@ describe('safe hole evaluation', () => {
 });
 
 describe('support.js runtime source', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'readyState');
+    document.body.innerHTML = '';
+  });
+
   it('contains no dynamic source execution primitives', () => {
     expect(SUPPORT_JS_SOURCE).not.toMatch(/\beval\s*\(/);
     expect(SUPPORT_JS_SOURCE).not.toMatch(/\bFunction\s*\(/);
@@ -71,5 +76,41 @@ describe('support.js runtime source', () => {
   it('is valid standalone JavaScript', async () => {
     const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(SUPPORT_JS_SOURCE)}`;
     await expect(import(/* @vite-ignore */ url)).resolves.toBeDefined();
+  });
+
+  it('waits for DOMContentLoaded before collecting late props', () => {
+    Object.defineProperty(document, 'readyState', { configurable: true, value: 'loading' });
+    document.body.innerHTML = '<x-dc><h1>{{ title }}</h1></x-dc>';
+    window.eval(SUPPORT_JS_SOURCE);
+
+    const lateProps = document.createElement('script');
+    lateProps.type = 'text/x-dc';
+    lateProps.setAttribute('data-dc-script', '');
+    lateProps.dataset.props = JSON.stringify({ title: 'Late Props' });
+    document.body.appendChild(lateProps);
+    expect(document.querySelector('h1')?.textContent).toBe('{{ title }}');
+
+    Object.defineProperty(document, 'readyState', { configurable: true, value: 'interactive' });
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    expect(document.querySelector('h1')?.textContent).toBe('Late Props');
+  });
+
+  it('toggles the nearest x-dc artboards from data-goto in play mode', () => {
+    Object.defineProperty(document, 'readyState', { configurable: true, value: 'complete' });
+    document.body.innerHTML = `
+      <x-dc id="first">
+        <button type="button" data-goto="details">Details</button>
+        <section data-artboard="home">Home</section>
+        <section data-artboard="details">Details</section>
+      </x-dc>
+      <x-dc id="second">
+        <section data-artboard="home">Other home</section>
+      </x-dc>`;
+    window.eval(SUPPORT_JS_SOURCE);
+
+    document.querySelector<HTMLButtonElement>('#first button')?.click();
+    expect(document.querySelector<HTMLElement>('#first [data-artboard="home"]')?.hidden).toBe(true);
+    expect(document.querySelector<HTMLElement>('#first [data-artboard="details"]')?.hidden).toBe(false);
+    expect(document.querySelector<HTMLElement>('#second [data-artboard="home"]')?.hidden).toBe(false);
   });
 });

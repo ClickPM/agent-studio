@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -287,6 +288,17 @@ func TestGenerateAndInstallDesignSystem(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(targetRoot, "project", "design-system", name)); err != nil {
 			t.Errorf("installed %s: %v", name, err)
 		}
+	}
+	installedCSS, err := os.ReadFile(filepath.Join(targetRoot, "project", "design-system", "tokens.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootCSS, err := os.ReadFile(filepath.Join(targetRoot, "project", "tokens.css"))
+	if err != nil {
+		t.Fatalf("read project/tokens.css: %v", err)
+	}
+	if !bytes.Equal(rootCSS, installedCSS) {
+		t.Error("project/tokens.css does not match project/design-system/tokens.css byte-for-byte")
 	}
 	got, _ := s.Get(target.ID)
 	if got.DesignSystemID != ds.ID || target.DesignSystemID != ds.ID {

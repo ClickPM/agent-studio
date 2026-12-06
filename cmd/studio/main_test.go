@@ -286,6 +286,118 @@ func TestCLITypesFromAndCheckFailure(t *testing.T) {
 	}
 }
 
+func TestCLIDSGenerateAndInstall(t *testing.T) {
+	home := t.TempDir()
+	addr, _ := startCLITestDaemon(t, home)
+
+	output, err := executeCLI(t, home, addr, "create", "design-system", "--title", "CLI Generated Design System", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Artifact struct {
+			ID      string `json:"id"`
+			RootDir string `json:"rootDir"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal([]byte(output), &created); err != nil {
+		t.Fatalf("create design-system JSON: %v\n%s", err, output)
+	}
+	if created.Artifact.ID == "" || created.Artifact.RootDir == "" {
+		t.Fatalf("create returned no design-system artifact: %s", output)
+	}
+	dsID := created.Artifact.ID
+
+	tokensPath := filepath.Join(created.Artifact.RootDir, "project", "tokens.json")
+	data, err := os.ReadFile(tokensPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tokens map[string]any
+	if err := json.Unmarshal(data, &tokens); err != nil {
+		t.Fatal(err)
+	}
+	themes, ok := tokens["themes"].(map[string]any)
+	if !ok {
+		t.Fatal("tokens.json has no themes object")
+	}
+	light, ok := themes["light"].(map[string]any)
+	if !ok {
+		t.Fatal("tokens.json has no light theme")
+	}
+	colors, ok := light["colors"].(map[string]any)
+	if !ok {
+		t.Fatal("tokens.json light theme has no colors object")
+	}
+	colors["primary"] = "#0f766e"
+	data, err = json.MarshalIndent(tokens, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokensPath, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err = executeCLI(t, home, addr, "ds", "generate", dsID, "--json")
+	if err != nil {
+		t.Fatalf("ds generate: %v\n%s", err, output)
+	}
+	var generated struct {
+		OK    bool     `json:"ok"`
+		Files []string `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(output), &generated); err != nil {
+		t.Fatalf("ds generate JSON: %v\n%s", err, output)
+	}
+	if !generated.OK || len(generated.Files) != 3 {
+		t.Fatalf("unexpected ds generate response: %s", output)
+	}
+	css, err := os.ReadFile(filepath.Join(created.Artifact.RootDir, "project", "tokens.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(css, []byte("#0f766e")) {
+		t.Fatalf("generated tokens.css does not contain updated primary color:\n%s", css)
+	}
+
+	output, err = executeCLI(t, home, addr, "create", "design", "--title", "CLI Installed Design", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(output), &created); err != nil {
+		t.Fatalf("create design JSON: %v\n%s", err, output)
+	}
+	if created.Artifact.ID == "" || created.Artifact.RootDir == "" {
+		t.Fatalf("create returned no design artifact: %s", output)
+	}
+	designID := created.Artifact.ID
+
+	output, err = executeCLI(t, home, addr, "ds", "install", dsID, designID, "--json")
+	if err != nil {
+		t.Fatalf("ds install: %v\n%s", err, output)
+	}
+	var installed struct {
+		OK       bool `json:"ok"`
+		Artifact struct {
+			ID             string `json:"id"`
+			DesignSystemID string `json:"designSystemId"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal([]byte(output), &installed); err != nil {
+		t.Fatalf("ds install JSON: %v\n%s", err, output)
+	}
+	if !installed.OK || installed.Artifact.ID != designID || installed.Artifact.DesignSystemID != dsID {
+		t.Fatalf("unexpected ds install response: %s", output)
+	}
+	installedCSS, err := os.ReadFile(filepath.Join(created.Artifact.RootDir, "project", "design-system", "tokens.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(installedCSS, []byte("#0f766e")) {
+		t.Fatalf("installed tokens.css does not contain updated primary color:\n%s", installedCSS)
+	}
+}
+
 func TestCLIHelpAndUnknownCommand(t *testing.T) {
 	output, err := executeCLI(t, t.TempDir(), "127.0.0.1:0", "--help")
 	if err != nil || !strings.Contains(output, "create") || !strings.Contains(output, "serve") {

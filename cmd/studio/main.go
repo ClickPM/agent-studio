@@ -48,6 +48,7 @@ func newRootCommand() *cobra.Command {
 	root.AddCommand(newCreateCommand(options), newListCommand(options), newOpenCommand(options), newCheckCommand(options))
 	root.AddCommand(newTasteCommand(options), newSnapshotCommand(options), newExportCommand(options))
 	root.AddCommand(newDataCommand(options), newCommentsCommand(options), newTypesCommand(options), newSkillCommand(options))
+	root.AddCommand(newDSCommand(options))
 	root.AddCommand(&cobra.Command{Use: "version", Short: "Print the version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) {
 		fmt.Fprintf(cmd.OutOrStdout(), "studio %s\n", version)
 	}})

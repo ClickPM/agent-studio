@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/agent-studio/studio/internal/dc"
 	xhtml "golang.org/x/net/html"
 )
 
@@ -55,6 +56,21 @@ type resolvedArtboard struct {
 	Content string
 }
 
+const designGotoScript = `<script>
+(() => {
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest('[data-goto]') : null;
+    if (!target) return;
+    const slug = target.getAttribute('data-goto');
+    if (!slug) return;
+    const scope = target.closest('.artboard') || document;
+    const boards = scope.querySelectorAll('[data-artboard]');
+    if (!Array.from(boards).some((node) => node.getAttribute('data-artboard') === slug)) return;
+    boards.forEach((node) => { node.hidden = node.getAttribute('data-artboard') !== slug; });
+  });
+})();
+</script>`
+
 func (m *Manager) exportDesign(ctx context.Context, req ExportRequest, outputPath string) error {
 	switch req.Format {
 	case "html", "figma-html":
@@ -94,13 +110,13 @@ func (m *Manager) exportDesignHTML(ctx context.Context, req ExportRequest, outpu
 	}
 	b.WriteString("<title>" + escapeHTML(title) + "</title>")
 	b.WriteString(`<style>
-:root{color-scheme:light}*{box-sizing:border-box}html,body{margin:0;padding:0;background:#e9edf2;color:#172033;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}.export-canvas{display:flex;flex-flow:row nowrap;align-items:flex-start;gap:32px;padding:32px;width:max-content;min-width:100%;min-height:100vh}.artboard{position:relative;flex:0 0 auto;overflow:hidden;background:#fff;box-shadow:0 8px 30px rgba(15,23,42,.14);border-radius:2px}.artboard[data-figma-label]:before{content:attr(data-figma-label);position:absolute;left:0;top:-24px;font:600 11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#64748b;white-space:nowrap}.artboard>*{box-sizing:border-box}
+:root{color-scheme:light}*{box-sizing:border-box}html,body{margin:0;padding:0;background:#e9edf2;color:#172033;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}.export-canvas{display:flex;flex-flow:row nowrap;align-items:flex-start;gap:32px;padding:32px;width:max-content;min-width:100%;min-height:100vh}.artboard{position:relative;flex:0 0 auto;overflow:hidden;background:#fff;box-shadow:0 8px 30px rgba(15,23,42,.14);border-radius:2px}.artboard[data-figma-label]:before{content:attr(data-figma-label);position:absolute;left:0;top:-24px;font:600 11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#64748b;white-space:nowrap}.artboard>*{box-sizing:border-box}[hidden]{display:none!important}
 </style>`)
 	if figma {
 		b.WriteString(`<style>.export-canvas{padding-top:56px}.artboard{margin-top:24px}</style>`)
 	}
 	if tokens := designTokensCSS(req.RootDir, projectDir); tokens != "" {
-		b.WriteString("<style data-studio-tokens>" + strings.ReplaceAll(tokens, "</style", "<\\/style") + "</style>")
+		b.WriteString("<style data-studio-tokens>" + protectStyleText(tokens) + "</style>")
 	}
 	b.WriteString("</head><body><main class=\"export-canvas\">")
 	for _, board := range boards {
@@ -124,12 +140,20 @@ func (m *Manager) exportDesignHTML(ctx context.Context, req ExportRequest, outpu
 		}
 		fmt.Fprintf(&b, "<section class=\"artboard\" data-artboard-id=\"%s\" data-figma-label=\"%s\" style=\"width:%gpx;height:%gpx\">", escapeHTML(board.ID), escapeHTML(name), width, height)
 		if board.Styles != "" {
-			b.WriteString("<style>" + strings.ReplaceAll(board.Styles, "</style", "<\\/style") + "</style>")
+			b.WriteString("<style>" + protectStyleText(board.Styles) + "</style>")
 		}
-		b.WriteString(board.Content)
+		content := board.Content
+		if figma {
+			content = removeHTMLTag(content, "script")
+		}
+		b.WriteString(content)
 		b.WriteString("</section>")
 	}
-	b.WriteString("</main></body></html>")
+	b.WriteString("</main>")
+	if !figma {
+		b.WriteString(designGotoScript)
+	}
+	b.WriteString("</body></html>")
 	return writeAtomic(outputPath, []byte(b.String()), 0o644)
 }
 
@@ -159,7 +183,17 @@ func loadArtboards(projectDir string) ([]resolvedArtboard, error) {
 		if err != nil {
 			return nil, fmt.Errorf("export: artboard %s: %w", board.Name, err)
 		}
-		htmlData = applyTemplateProps(htmlData, source.Props)
+		doc, _ := dc.Parse(string(htmlData))
+		mergedProps := make(map[string]any, len(source.Props))
+		if doc != nil {
+			for key, value := range doc.Props {
+				mergedProps[key] = value
+			}
+		}
+		for key, value := range source.Props {
+			mergedProps[key] = value
+		}
+		htmlData = applyTemplateProps(htmlData, mergedProps)
 		styles, fragment, err := extractFragmentHTML(root, sourceDir, htmlData)
 		if err != nil {
 			return nil, fmt.Errorf("export: artboard %s: %w", board.Name, err)
@@ -301,6 +335,7 @@ func removeHTMLTag(fragment, tag string) string {
 
 func designTokensCSS(root, projectDir string) string {
 	path := firstExisting(
+		filepath.Join(projectDir, "design-system", "tokens.css"),
 		filepath.Join(projectDir, "tokens.css"),
 		filepath.Join(projectDir, "styles", "tokens.css"),
 		filepath.Join(root, "tokens.css"),

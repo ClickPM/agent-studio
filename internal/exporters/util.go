@@ -205,6 +205,21 @@ func zipDirectoryWithPolicy(ctx context.Context, root, outputPath string, includ
 }
 
 var cssURLPattern = regexp.MustCompile(`url\(\s*['"]?([^'")]+)['"]?\s*\)`)
+var styleClosePattern = regexp.MustCompile(`(?i)</style`)
+
+func protectStyleText(css string) string {
+	return styleClosePattern.ReplaceAllString(css, `<\/style`)
+}
+
+func styleTextContent(node *xhtml.Node) string {
+	var b strings.Builder
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == xhtml.TextNode {
+			b.WriteString(protectStyleText(child.Data))
+		}
+	}
+	return b.String()
+}
 
 // inlineStandaloneHTML inlines local stylesheets, scripts, images, and CSS
 // url() assets. Remote and data URLs are left intact.
@@ -241,7 +256,7 @@ func inlineHTMLNode(node *xhtml.Node, root, sourceDir string) error {
 							return err
 						}
 						style := &xhtml.Node{Type: xhtml.ElementNode, Data: "style", Attr: []xhtml.Attribute{{Key: "data-source", Val: href}}}
-						style.AppendChild(&xhtml.Node{Type: xhtml.TextNode, Data: css})
+						style.AppendChild(&xhtml.Node{Type: xhtml.TextNode, Data: protectStyleText(css)})
 						replaceHTMLNode(child, style)
 					}
 				}
@@ -271,12 +286,12 @@ func inlineHTMLNode(node *xhtml.Node, root, sourceDir string) error {
 				}
 			case "style":
 				if child.FirstChild != nil {
-					css, err := inlineCSS(root, sourceDir, child.FirstChild.Data)
+					css, err := inlineCSS(root, sourceDir, styleTextContent(child))
 					if err != nil {
 						return err
 					}
 					removeChildren(child)
-					child.AppendChild(&xhtml.Node{Type: xhtml.TextNode, Data: css})
+					child.AppendChild(&xhtml.Node{Type: xhtml.TextNode, Data: protectStyleText(css)})
 				}
 			}
 		}
@@ -481,8 +496,7 @@ func extractFragmentHTML(root, sourceDir string, data []byte) (string, string, e
 	var collectStyles func(*xhtml.Node)
 	collectStyles = func(node *xhtml.Node) {
 		if node.Type == xhtml.ElementNode && strings.EqualFold(node.Data, "style") {
-			content, _ := renderChildren(node)
-			styles.WriteString(content)
+			styles.WriteString(styleTextContent(node))
 			styles.WriteString("\n")
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {

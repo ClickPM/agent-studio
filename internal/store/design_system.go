@@ -69,7 +69,8 @@ func (s *Store) GenerateDesignSystem(dsRoot string) error {
 }
 
 // InstallDesignSystem copies generated tokens.css and manifest.json into the
-// target artifact and records the source design-system ID in SQLite.
+// target artifact, mirrors tokens.css at the project root for template imports,
+// and records the source design-system ID in SQLite.
 func (s *Store) InstallDesignSystem(dsArtifact, targetArtifact *types.Artifact) error {
 	if dsArtifact == nil || targetArtifact == nil {
 		return errors.New("store: source and target artifacts are required")
@@ -85,13 +86,19 @@ func (s *Store) InstallDesignSystem(dsArtifact, targetArtifact *types.Artifact) 
 	}
 	sourceDir := filepath.Join(dsArtifact.RootDir, "project")
 	targetDir := filepath.Join(targetArtifact.RootDir, "project", "design-system")
-	outputs := make([]scaffoldOutput, 0, 2)
+	outputs := make([]scaffoldOutput, 0, 3)
 	for _, name := range []string{"tokens.css", "manifest.json"} {
 		data, err := os.ReadFile(filepath.Join(sourceDir, name))
 		if err != nil {
 			return fmt.Errorf("store: read generated %s (run GenerateDesignSystem first): %w", name, err)
 		}
 		outputs = append(outputs, scaffoldOutput{path: filepath.Join(targetDir, name), data: data})
+		if name == "tokens.css" {
+			// Artifact templates use both ./tokens.css and ../tokens.css, while
+			// design-system documentation points at ./design-system/tokens.css.
+			// Keep every entry point byte-for-byte identical.
+			outputs = append(outputs, scaffoldOutput{path: filepath.Join(targetArtifact.RootDir, "project", "tokens.css"), data: data})
+		}
 	}
 	if err := writeFilesTransactionally(outputs); err != nil {
 		return fmt.Errorf("store: install design-system files: %w", err)

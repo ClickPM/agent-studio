@@ -316,6 +316,109 @@ func TestDesignFigmaHTMLAndZipExcludeDotFiles(t *testing.T) {
 	}
 }
 
+func TestDesignHTMLPreservesRawStyleCSS(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "project/canvas.json", `{"artboards":[{"id":"a","htmlFile":"a.dc.html"}]}`)
+	writeTestFile(t, root, "project/a.dc.html", `<!doctype html><html><head><style>[data-theme="dark"] .a > .b { font-family: 'JetBrains Mono', monospace; }</style></head><body><x-dc><div class="a">Raw CSS</div></x-dc></body></html>`)
+
+	for _, format := range []string{"html", "figma-html"} {
+		t.Run(format, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "design.html")
+			exportTestArtifact(t, types.TypeDesign, format, root, output)
+			data, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := string(data)
+			const wantCSS = `[data-theme="dark"] .a > .b { font-family: 'JetBrains Mono', monospace; }`
+			if !strings.Contains(html, wantCSS) {
+				t.Fatalf("exported HTML does not preserve raw CSS: %s", html)
+			}
+			for _, escaped := range []string{"&#34;", "&#39;", "&gt;"} {
+				if strings.Contains(html, escaped) {
+					t.Fatalf("exported HTML contains escaped CSS %q: %s", escaped, html)
+				}
+			}
+		})
+	}
+}
+
+func TestDesignHTMLUsesDesignSystemTokensPath(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "project/canvas.json", `{"artboards":[{"id":"a","html":"<x-dc><h1>Tokens</h1></x-dc>"}]}`)
+	writeTestFile(t, root, "project/design-system/tokens.css", `:root{--design-system-only:#123456}`)
+	output := filepath.Join(t.TempDir(), "design.html")
+	exportTestArtifact(t, types.TypeDesign, "html", root, output)
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	if !strings.Contains(html, `<style data-studio-tokens>:root{--design-system-only:#123456}</style>`) {
+		t.Fatalf("design HTML did not inline project/design-system/tokens.css: %s", html)
+	}
+}
+
+func TestDesignHTMLMergesDocumentAndCanvasProps(t *testing.T) {
+	const documentHTML = `<!doctype html><html><head></head><body><x-dc><h1>{{ title }}</h1><p>{{ shared }} / {{ docOnly }}</p></x-dc><script type="text/x-dc" data-dc-script data-props='{"title":"Document title","shared":"document","docOnly":"document only"}'></script></body></html>`
+	tests := []struct {
+		name      string
+		propsJSON string
+		want      []string
+	}{
+		{name: "document props without canvas props", want: []string{"Document title", "document / document only"}},
+		{name: "canvas props override document props", propsJSON: `,"props":{"title":"Canvas title","shared":"canvas"}`, want: []string{"Canvas title", "canvas / document only"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, root, "project/canvas.json", `{"artboards":[{"id":"a","htmlFile":"a.dc.html"`+test.propsJSON+`}]}`)
+			writeTestFile(t, root, "project/a.dc.html", documentHTML)
+			output := filepath.Join(t.TempDir(), "design.html")
+			exportTestArtifact(t, types.TypeDesign, "html", root, output)
+			data, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := string(data)
+			for _, want := range test.want {
+				if !strings.Contains(html, want) {
+					t.Fatalf("design HTML missing interpolated props %q: %s", want, html)
+				}
+			}
+			if strings.Contains(html, "{{ title }}") || strings.Contains(html, "{{ shared }}") || strings.Contains(html, "{{ docOnly }}") {
+				t.Fatalf("design HTML retained unresolved props: %s", html)
+			}
+		})
+	}
+}
+
+func TestDesignHTMLInteractiveScriptOnlyForHTML(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "project/canvas.json", `{"artboards":[{"id":"a","html":"<x-dc><button data-goto=\"details\">Details</button><section data-artboard=\"home\">Home</section><section data-artboard=\"details\">Details</section><script>window.sourceScript=true;</script></x-dc>"}]}`)
+	for _, format := range []string{"html", "figma-html"} {
+		t.Run(format, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "design.html")
+			exportTestArtifact(t, types.TypeDesign, format, root, output)
+			data, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := string(data)
+			if !strings.Contains(html, `[hidden]{display:none`) {
+				t.Fatalf("%s export is missing the hidden rule: %s", format, html)
+			}
+			if format == "html" {
+				if !strings.Contains(html, "<script>") || !strings.Contains(html, "closest('.artboard')") || !strings.Contains(html, "data-goto") || !strings.Contains(html, "data-artboard") {
+					t.Fatalf("HTML export is missing interactive navigation: %s", html)
+				}
+			} else if strings.Contains(strings.ToLower(html), "<script") {
+				t.Fatalf("figma HTML must remain script-free: %s", html)
+			}
+		})
+	}
+}
+
 func TestBrowserRendererRequirementAndDelegation(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, root, "project/canvas.json", `{"artboards":[{"id":"a","html":"<h1>A</h1>"}]}`)

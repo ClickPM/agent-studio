@@ -333,20 +333,48 @@ const fallbackSupportJS = `(() => {
       });
     }
   };
+  const parseProps = (node) => {
+    try {
+      const value = JSON.parse(node.getAttribute('data-props') || '{}');
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    } catch {
+      return {};
+    }
+  };
+  const collectProps = () => {
+    let props = {};
+    document.querySelectorAll('x-dc[data-props]').forEach((node) => {
+      props = Object.assign(props, parseProps(node));
+    });
+    document.querySelectorAll('script[type="text/x-dc"][data-dc-script]').forEach((node) => {
+      props = Object.assign(props, parseProps(node));
+    });
+    return props;
+  };
   class DesignComponent extends HTMLElement {
     connectedCallback() {
       if (this.dataset.ready) return;
-      this.dataset.ready = 'true';
-      const script = document.querySelector('script[type="text/x-dc"][data-dc-script]');
-      let props = {};
-      if (script) { try { props = JSON.parse(script.dataset.props || '{}'); } catch { props = {}; } }
-      render(this, props);
-      this.addEventListener('click', (event) => {
-        const target = event.target.closest('[data-goto]');
-        if (!target) return;
-        const slug = target.getAttribute('data-goto');
-        this.querySelectorAll('[data-artboard]').forEach((node) => { node.hidden = node.dataset.artboard !== slug; });
-      });
+      if (!this.dataset.dcBound) {
+        this.dataset.dcBound = 'true';
+        this.addEventListener('click', (event) => {
+          const target = event.target instanceof Element ? event.target.closest('[data-goto]') : null;
+          if (!target) return;
+          const slug = target.getAttribute('data-goto');
+          this.querySelectorAll('[data-artboard]').forEach((node) => { node.hidden = node.dataset.artboard !== slug; });
+        });
+      }
+      const run = () => {
+        if (this.dataset.ready) return;
+        render(this, collectProps());
+        this.dataset.ready = 'true';
+      };
+      if (document.readyState === 'loading') {
+        if (this.dataset.dcQueued) return;
+        this.dataset.dcQueued = 'true';
+        document.addEventListener('DOMContentLoaded', run, { once: true });
+      } else {
+        run();
+      }
     }
   }
   if (!customElements.get('x-dc')) customElements.define('x-dc', DesignComponent);

@@ -252,6 +252,35 @@ func (s *Server) checkArtifact(args map[string]any) (any, error) {
 	return map[string]any{"diagnostics": diagnostics, "errorCount": errorCount, "warningCount": warningCount, "passed": errorCount == 0}, nil
 }
 
+// GenerateDesignSystem refreshes the generated files for a design-system artifact.
+func (s *Server) GenerateDesignSystem(ctx context.Context, id string) (any, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("id is required")
+	}
+	artifact, err := s.store.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	if artifact.Type != types.TypeDesignSystem {
+		return nil, fmt.Errorf("artifact is not a design-system")
+	}
+	if s.daemonReachable(ctx) {
+		var result map[string]any
+		if err := s.doDaemonJSON(ctx, http.MethodPost, "/api/artifacts/"+url.PathEscape(artifact.ID)+"/design-system/generate", map[string]any{}, &result); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+	if err := s.store.GenerateDesignSystem(artifact.RootDir); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok": true, "id": artifact.ID,
+		"files": []string{"project/tokens.css", "project/DESIGN.md", "project/manifest.json"},
+	}, nil
+}
+
 func (s *Server) installDesignSystem(ctx context.Context, args map[string]any) (any, error) {
 	artifact, err := s.requireArtifact(args)
 	if err != nil {

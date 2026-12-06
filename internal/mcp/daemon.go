@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -31,7 +32,8 @@ func (s *Server) daemonReachable(ctx context.Context) bool {
 func (s *Server) daemonURLReachable(ctx context.Context, daemonURL string) bool {
 	requestCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
 	defer cancel()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, daemonURL+"/api/health", nil)
+	endpoint := strings.TrimRight(strings.TrimSpace(daemonURL), "/") + "/api/health"
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return false
 	}
@@ -40,7 +42,51 @@ func (s *Server) daemonURLReachable(ctx context.Context, daemonURL string) bool 
 		return false
 	}
 	defer response.Body.Close()
-	return response.StatusCode >= 200 && response.StatusCode < 300
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return false
+	}
+	var health struct {
+		OK   bool   `json:"ok"`
+		Home string `json:"home"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
+		return false
+	}
+	return health.OK && sameCanonicalPath(health.Home, s.homeDir)
+}
+
+func sameCanonicalPath(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	return canonicalPath(a) == canonicalPath(b)
+}
+
+func canonicalPath(path string) string {
+	absolute, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+		return filepath.Clean(resolved)
+	}
+
+	// Resolve the nearest existing parent so paths below a symlinked directory
+	// compare correctly even when the final directory does not exist yet.
+	for parent := filepath.Dir(absolute); ; parent = filepath.Dir(parent) {
+		resolved, err := filepath.EvalSymlinks(parent)
+		if err == nil {
+			if relative, relErr := filepath.Rel(parent, absolute); relErr == nil {
+				return filepath.Clean(filepath.Join(resolved, relative))
+			}
+			return absolute
+		}
+		if filepath.Dir(parent) == parent {
+			return absolute
+		}
+	}
 }
 
 func (s *Server) ensureDaemon(ctx context.Context) error {
@@ -53,8 +99,21 @@ func (s *Server) ensureDaemon(ctx context.Context) error {
 	if start == nil {
 		start = s.startDaemonProcess
 	}
-	if err := start(ctx, StartConfig{HomeDir: s.homeDir, Addr: s.addr, URL: configuredURL}); err != nil {
-		return fmt.Errorf("daemon at %s is unavailable and could not be started: %w", configuredURL, err)
+	startAddr := s.addr
+	if !isEphemeralAddr(startAddr) && addrInUse(startAddr) {
+		startAddr = "127.0.0.1:0"
+	}
+	if isEphemeralAddr(startAddr) {
+		if err := os.Remove(filepath.Join(s.homeDir, "daemon.json")); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove stale daemon metadata: %w", err)
+		}
+	}
+	startURL := configuredURL
+	if isEphemeralAddr(startAddr) {
+		startURL = "http://" + normalizeHost(startAddr)
+	}
+	if err := start(ctx, StartConfig{HomeDir: s.homeDir, Addr: startAddr, URL: startURL}); err != nil {
+		return fmt.Errorf("daemon at %s is unavailable and could not be started: %w", startURL, err)
 	}
 	deadline := time.NewTimer(8 * time.Second)
 	defer deadline.Stop()
@@ -65,7 +124,7 @@ func (s *Server) ensureDaemon(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
-			return fmt.Errorf("daemon at %s did not become ready", configuredURL)
+			return fmt.Errorf("daemon at %s did not become ready", startURL)
 		case <-ticker.C:
 			s.refreshDaemonURL()
 			if s.daemonReachable(ctx) {
@@ -159,30 +218,36 @@ func (s *Server) doDaemonJSON(ctx context.Context, method, path string, body, ou
 
 func (s *Server) refreshDaemonURL() {
 	current := s.DaemonURL()
-	if !strings.HasSuffix(current, ":0") && s.daemonURLReachable(context.Background(), current) {
+	if s.daemonURLReachable(context.Background(), current) {
 		return
 	}
+	s.discoverDaemonFromMetadata(context.Background(), current)
+}
+
+func (s *Server) discoverDaemonFromMetadata(ctx context.Context, current string) bool {
 	data, err := os.ReadFile(filepath.Join(s.homeDir, "daemon.json"))
 	if err != nil {
-		return
+		return false
 	}
 	var metadata struct {
 		URL  string `json:"url"`
 		Addr string `json:"addr"`
 	}
 	if json.Unmarshal(data, &metadata) != nil {
-		return
+		return false
 	}
 	resolved := strings.TrimRight(strings.TrimSpace(metadata.URL), "/")
-	if resolved == "" && metadata.Addr != "" {
-		resolved = "http://" + normalizeHost(metadata.Addr)
+	addr := strings.TrimSpace(metadata.Addr)
+	if resolved == "" && addr != "" {
+		resolved = "http://" + normalizeHost(addr)
 	}
-	if resolved == "" || resolved == current || !s.daemonURLReachable(context.Background(), resolved) {
-		return
+	if resolved == "" || resolved == current || !s.daemonURLReachable(ctx, resolved) {
+		return false
 	}
 	s.daemonMu.Lock()
 	s.daemonURL = resolved
 	s.daemonMu.Unlock()
+	return true
 }
 
 func (s *Server) notifyDaemon(ctx context.Context, artifactID, eventType string, payload any) {
@@ -190,4 +255,18 @@ func (s *Server) notifyDaemon(ctx context.Context, artifactID, eventType string,
 		return
 	}
 	_ = s.doDaemonJSON(ctx, http.MethodPost, "/api/artifacts/"+artifactID+"/notify", map[string]any{"type": eventType, "payload": payload}, nil)
+}
+
+func addrInUse(addr string) bool {
+	connection, err := net.DialTimeout("tcp", normalizeHost(strings.TrimSpace(addr)), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = connection.Close()
+	return true
+}
+
+func isEphemeralAddr(addr string) bool {
+	_, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	return err == nil && port == "0"
 }
