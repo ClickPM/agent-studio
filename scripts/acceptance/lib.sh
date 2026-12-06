@@ -193,3 +193,22 @@ check_invariants() {
     assert_eq "$(db "SELECT count(*) FROM blobs WHERE sha256 = '$sha';")" "1" "blobs row for $sha"
   done
 }
+
+find_browser() {
+  if [ -n "${CHROME_PATH:-}" ] && [ -x "$CHROME_PATH" ]; then echo "$CHROME_PATH"; return; fi
+  local candidate
+  for candidate in \
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+    "/Applications/Chromium.app/Contents/MacOS/Chromium" \
+    "/Applications/ego lite.app/Contents/MacOS/ego lite" \
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
+    /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome; do
+    if [ -x "$candidate" ]; then echo "$candidate"; return; fi
+  done
+}
+
+# dump_dom <profile-dir> <url> [budget-ms]
+dump_dom() {
+  "$BROWSER" --headless=new --disable-gpu --no-first-run --no-default-browser-check \
+    --user-data-dir="$1" --virtual-time-budget="${3:-6000}" --dump-dom "$2" 2>/dev/null
+}
