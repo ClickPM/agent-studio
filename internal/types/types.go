@@ -41,17 +41,35 @@ type TypeSpec struct {
 	DefaultHeight int            `json:"defaultHeight,omitempty"`
 }
 
+// Project groups related artifacts and optionally declares a default design system.
+type Project struct {
+	ID             string    `json:"id"`
+	Slug           string    `json:"slug"`
+	Name           string    `json:"name"`
+	Description    string    `json:"description"`
+	DesignSystemID string    `json:"designSystemId,omitempty"`
+	CreatedBy      string    `json:"createdBy"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
 // Artifact is the indexed record stored in SQLite and returned via API/MCP.
 type Artifact struct {
-	ID              string         `json:"id"`
-	Type            ArtifactTypeID `json:"type"`
-	Title           string         `json:"title"`
-	RootDir         string         `json:"rootDir"`
-	DesignSystemID  string         `json:"designSystemId,omitempty"`
-	SessionID       string         `json:"sessionId,omitempty"`
-	AgentName       string         `json:"agentName,omitempty"`
-	CreatedAt       time.Time      `json:"createdAt"`
-	UpdatedAt       time.Time      `json:"updatedAt"`
+	ID                  string         `json:"id"`
+	ProjectID           string         `json:"projectId"`
+	Type                ArtifactTypeID `json:"type"`
+	Title               string         `json:"title"`
+	RootDir             string         `json:"rootDir"`
+	CurrentVersion      int            `json:"currentVersion"`
+	MaterializedVersion int            `json:"-"`
+	DesignSystemID      string         `json:"designSystemId,omitempty"`
+	DesignSystemVersion int            `json:"designSystemVersion,omitempty"`
+	CreatedBy           string         `json:"createdBy,omitempty"`
+	SessionID           string         `json:"sessionId,omitempty"`
+	AgentName           string         `json:"agentName,omitempty"`
+	CreatedAt           time.Time      `json:"createdAt"`
+	UpdatedAt           time.Time      `json:"updatedAt"`
+	DeletedAt           *time.Time     `json:"deletedAt,omitempty"`
 }
 
 // Diagnostic represents a structured check/conformance finding.
@@ -67,34 +85,38 @@ type Diagnostic struct {
 
 // Comment represents a spatial, element-anchored, or timeline-anchored comment.
 type Comment struct {
-	ID         string          `json:"id"`
-	ArtifactID string          `json:"artifactId"`
-	ParentID   string          `json:"parentId,omitempty"`
-	Author     string          `json:"author"` // "user" | agent name
-	Body       string          `json:"body"`
-	Status     string          `json:"status"` // "open" | "resolved"
-	Anchor     *CommentAnchor  `json:"anchor,omitempty"`
-	CreatedAt  time.Time       `json:"createdAt"`
-	UpdatedAt  time.Time       `json:"updatedAt"`
+	ID            string         `json:"id"`
+	ArtifactID    string         `json:"artifactId"`
+	VersionNumber int            `json:"versionNumber"`
+	ParentID      string         `json:"parentId,omitempty"`
+	Actor         string         `json:"actor,omitempty"`
+	TokenName     string         `json:"tokenName,omitempty"`
+	Author        string         `json:"author"` // display name
+	Body          string         `json:"body"`
+	Status        string         `json:"status"` // "open" | "resolved"
+	Anchor        *CommentAnchor `json:"anchor,omitempty"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	UpdatedAt     time.Time      `json:"updatedAt"`
 }
 
 // CommentAnchor pins a comment to a canvas box, artboard DOM selector, or motion timestamp.
 type CommentAnchor struct {
-	Artboard  string  `json:"artboard,omitempty"`
-	Selector  string  `json:"selector,omitempty"`
-	Summary   string  `json:"summary,omitempty"`
-	X         float64 `json:"x,omitempty"`
-	Y         float64 `json:"y,omitempty"`
-	Width     float64 `json:"width,omitempty"`
-	Height    float64 `json:"height,omitempty"`
-	TimeSec   float64 `json:"timeSec,omitempty"`
-	TabID     string  `json:"tabId,omitempty"`
-	CellRef   string  `json:"cellRef,omitempty"`
+	Artboard string  `json:"artboard,omitempty"`
+	Selector string  `json:"selector,omitempty"`
+	Summary  string  `json:"summary,omitempty"`
+	X        float64 `json:"x,omitempty"`
+	Y        float64 `json:"y,omitempty"`
+	Width    float64 `json:"width,omitempty"`
+	Height   float64 `json:"height,omitempty"`
+	TimeSec  float64 `json:"timeSec,omitempty"`
+	TabID    string  `json:"tabId,omitempty"`
+	CellRef  string  `json:"cellRef,omitempty"`
 }
 
 // Event is broadcast over WebSocket to all connected workbench clients.
 type Event struct {
-	Type       string `json:"type"` // "artifact.created" | "artifact.updated" | "artifact.deleted" | "comment.created" | "comment.updated" | "files.changed"
+	Type       string `json:"type"`
+	ProjectID  string `json:"projectId,omitempty"`
 	ArtifactID string `json:"artifactId,omitempty"`
 	Payload    any    `json:"payload,omitempty"`
 	Timestamp  int64  `json:"timestamp"`

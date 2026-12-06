@@ -274,7 +274,7 @@ func TestCLITypesFromAndCheckFailure(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &created); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(created.Artifact.RootDir, ".artifact.json"), []byte(`{"capabilities":["not-allowed"]}`), 0o644); err != nil {
+	if _, err := executeCLI(t, home, addr, "data", "set", created.Artifact.ID, ".artifact.json", `{"capabilities":["not-allowed"]}`); err != nil {
 		t.Fatal(err)
 	}
 	output, err = executeCLI(t, home, addr, "check", created.Artifact.ID, "--json")
@@ -334,7 +334,7 @@ func TestCLIDSGenerateAndInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(tokensPath, append(data, '\n'), 0o644); err != nil {
+	if _, err := executeCLI(t, home, addr, "data", "set", dsID, "project/tokens.json", string(data)); err != nil {
 		t.Fatal(err)
 	}
 

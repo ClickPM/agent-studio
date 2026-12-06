@@ -103,7 +103,7 @@ func newCheckCommand(options *globalOptions) *cobra.Command {
 						fmt.Fprintln(cmd.OutOrStdout(), "passed")
 					}
 				}
-				if count, _ := result.(map[string]any)["errorCount"].(int); count > 0 {
+				if count := errorCountFromResult(result); count > 0 {
 					return fmt.Errorf("conformance failed with %d error(s)", count)
 				}
 				return nil
@@ -233,6 +233,15 @@ func diagnosticsFromResult(value any) []types.Diagnostic {
 	}
 	_ = json.Unmarshal(data, &wrapper)
 	return wrapper.Diagnostics
+}
+
+func errorCountFromResult(value any) int {
+	data, _ := json.Marshal(value)
+	var wrapper struct {
+		ErrorCount int `json:"errorCount"`
+	}
+	_ = json.Unmarshal(data, &wrapper)
+	return wrapper.ErrorCount
 }
 
 func writeCommandJSON(cmd *cobra.Command, value any) error {

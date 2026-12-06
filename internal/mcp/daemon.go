@@ -22,7 +22,7 @@ func (s *Server) DaemonURL() string {
 	return s.daemonURL
 }
 
-// HomeDir returns the studio home used by the direct store.
+// HomeDir returns the studio home directory.
 func (s *Server) HomeDir() string { return s.homeDir }
 
 func (s *Server) daemonReachable(ctx context.Context) bool {
@@ -112,9 +112,11 @@ func (s *Server) ensureDaemon(ctx context.Context) error {
 	if isEphemeralAddr(startAddr) {
 		startURL = "http://" + normalizeHost(startAddr)
 	}
+	s.setLastStarterExit(nil)
 	if err := start(ctx, StartConfig{HomeDir: s.homeDir, Addr: startAddr, URL: startURL}); err != nil {
 		return fmt.Errorf("daemon at %s is unavailable and could not be started: %w", startURL, err)
 	}
+	exitCh := s.getLastStarterExit()
 	deadline := time.NewTimer(8 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -123,6 +125,15 @@ func (s *Server) ensureDaemon(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case exitErr := <-exitCh:
+			s.refreshDaemonURL()
+			if s.daemonReachable(ctx) {
+				return nil
+			}
+			if exitErr != nil {
+				return fmt.Errorf("daemon at %s exited before becoming ready: %w", startURL, exitErr)
+			}
+			return fmt.Errorf("daemon at %s exited before becoming ready", startURL)
 		case <-deadline.C:
 			return fmt.Errorf("daemon at %s did not become ready", startURL)
 		case <-ticker.C:
@@ -132,6 +143,18 @@ func (s *Server) ensureDaemon(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+func (s *Server) setLastStarterExit(ch <-chan error) {
+	s.starterMu.Lock()
+	s.lastStarterExit = ch
+	s.starterMu.Unlock()
+}
+
+func (s *Server) getLastStarterExit() <-chan error {
+	s.starterMu.Lock()
+	defer s.starterMu.Unlock()
+	return s.lastStarterExit
 }
 
 func (s *Server) startDaemonProcess(_ context.Context, cfg StartConfig) error {
@@ -153,7 +176,11 @@ func (s *Server) startDaemonProcess(_ context.Context, cfg StartConfig) error {
 		return err
 	}
 	_ = logFile.Close()
-	go func() { _ = command.Wait() }()
+	exitCh := make(chan error, 1)
+	s.setLastStarterExit(exitCh)
+	go func() {
+		exitCh <- command.Wait()
+	}()
 	return nil
 }
 
@@ -174,6 +201,10 @@ func (s *Server) openSystemBrowser(ctx context.Context, target string) error {
 }
 
 func (s *Server) doDaemonJSON(ctx context.Context, method, path string, body, output any) error {
+	return s.doDaemonJSONWithHeaders(ctx, method, path, nil, body, output)
+}
+
+func (s *Server) doDaemonJSONWithHeaders(ctx context.Context, method, path string, headers map[string]string, body, output any) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -188,6 +219,11 @@ func (s *Server) doDaemonJSON(ctx context.Context, method, path string, body, ou
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		if v != "" {
+			request.Header.Set(k, v)
+		}
 	}
 	response, err := s.client.Do(request)
 	if err != nil {
@@ -248,13 +284,6 @@ func (s *Server) discoverDaemonFromMetadata(ctx context.Context, current string)
 	s.daemonURL = resolved
 	s.daemonMu.Unlock()
 	return true
-}
-
-func (s *Server) notifyDaemon(ctx context.Context, artifactID, eventType string, payload any) {
-	if artifactID == "" || !s.daemonReachable(ctx) {
-		return
-	}
-	_ = s.doDaemonJSON(ctx, http.MethodPost, "/api/artifacts/"+artifactID+"/notify", map[string]any{"type": eventType, "payload": payload}, nil)
 }
 
 func addrInUse(addr string) bool {

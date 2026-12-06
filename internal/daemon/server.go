@@ -1,5 +1,5 @@
-// Package daemon implements Agent Studio's local HTTP, WebSocket, filesystem,
-// browser-rendering, and export service.
+// Package daemon implements Agent Studio's local HTTP, WebSocket, versioned
+// persistence, browser-rendering, and export service.
 package daemon
 
 import (
@@ -14,12 +14,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agent-studio/studio/internal/blobstore"
 	"github.com/agent-studio/studio/internal/browser"
 	"github.com/agent-studio/studio/internal/exporters"
 	"github.com/agent-studio/studio/internal/registry"
 	"github.com/agent-studio/studio/internal/store"
 	"github.com/agent-studio/studio/internal/types"
-	"github.com/fsnotify/fsnotify"
+	"github.com/agent-studio/studio/internal/versioning"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -45,20 +46,20 @@ type Config struct {
 // Server owns the local daemon's resources. Handler may be used without Start,
 // which is useful for tests and for embedding the API in another HTTP server.
 type Server struct {
-	homeDir  string
-	addr     string
-	store    *store.Store
-	registry *registry.Registry
-	exporter *exporters.Manager
-	browser  Browser
+	homeDir    string
+	addr       string
+	homeLock   *homeLock
+	store      *store.Store
+	blobs      *blobstore.Store
+	versioning *versioning.Service
+	registry   *registry.Registry
+	exporter   *exporters.Manager
+	browser    Browser
 
 	httpServer  *http.Server
 	handlerOnce sync.Once
 	handler     http.Handler
 	hub         *eventHub
-	watcher     *fsnotify.Watcher
-	watchMu     sync.Mutex
-	watched     map[string]string // canonical artifact root -> artifact ID
 
 	mu        sync.Mutex
 	started   bool
@@ -68,8 +69,9 @@ type Server struct {
 	closeErr  error
 }
 
-// New opens the studio index and starts the debounced artifact filesystem
-// watcher. It never launches a browser.
+// New acquires the exclusive home lock, opens the studio v2 store (migrating v1
+// homes automatically), initializes versioning, and repairs stale work trees.
+// It never launches a browser.
 func New(cfg Config) (*Server, error) {
 	homeDir, err := resolveHome(cfg.HomeDir)
 	if err != nil {
@@ -79,30 +81,55 @@ func New(cfg Config) (*Server, error) {
 	if addr == "" {
 		addr = "127.0.0.1:4810"
 	}
+	lock, err := acquireHomeLock(homeDir)
+	if err != nil {
+		return nil, err
+	}
 	index, err := store.New(homeDir)
 	if err != nil {
+		_ = lock.Release()
+		return nil, err
+	}
+	blobs, err := blobstore.New(homeDir)
+	if err != nil {
+		_ = index.Close()
+		_ = lock.Release()
+		return nil, err
+	}
+	vers, err := versioning.New(versioning.Config{Store: index, Blobs: blobs})
+	if err != nil {
+		_ = index.Close()
+		_ = lock.Release()
 		return nil, err
 	}
 	catalogue := registry.NewRegistry()
 	if err := catalogue.LoadCustomTypes(homeDir); err != nil {
 		_ = index.Close()
+		_ = lock.Release()
 		return nil, err
 	}
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
+	if err := vers.RepairAll(context.Background()); err != nil {
 		_ = index.Close()
-		return nil, fmt.Errorf("daemon: create filesystem watcher: %w", err)
+		_ = lock.Release()
+		return nil, err
 	}
 	renderer := cfg.Browser
 	if renderer == nil {
 		renderer = &lazyBrowser{factory: cfg.BrowserFactory}
 	}
 	s := &Server{
-		homeDir: homeDir, addr: addr, store: index, registry: catalogue,
-		exporter: exporters.NewManager(renderer), browser: renderer,
-		hub: newEventHub(), watcher: watcher,
-		watched: make(map[string]string),
+		homeDir:    homeDir,
+		addr:       addr,
+		homeLock:   lock,
+		store:      index,
+		blobs:      blobs,
+		versioning: vers,
+		registry:   catalogue,
+		exporter:   exporters.NewManager(renderer),
+		browser:    renderer,
+		hub:        newEventHub(),
 	}
+	vers.SetOnCommit(s.onVersionCommit)
 	s.httpServer = &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -110,20 +137,6 @@ func New(cfg Config) (*Server, error) {
 		MaxHeaderBytes:    1 << 20,
 	}
 	s.handler = s.httpServer.Handler
-	artifacts, err := index.List()
-	if err != nil {
-		_ = watcher.Close()
-		_ = index.Close()
-		return nil, err
-	}
-	for _, artifact := range artifacts {
-		if err := s.addWatch(artifact); err != nil && !os.IsNotExist(err) {
-			_ = watcher.Close()
-			_ = index.Close()
-			return nil, err
-		}
-	}
-	go s.watchFiles()
 	return s, nil
 }
 
@@ -206,7 +219,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 }
 
-// Close releases the listener, browser, watcher, WebSocket clients, and index.
+// Close releases the listener, browser, WebSocket clients, store, and home lock.
 // It is idempotent and safe for concurrent use.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
@@ -218,12 +231,12 @@ func (s *Server) Close() error {
 			_ = listener.Close()
 		}
 		_ = s.httpServer.Close()
-		_ = s.watcher.Close()
 		s.hub.Close()
 		if closer, ok := s.browser.(interface{ Close() error }); ok {
 			s.closeErr = errors.Join(s.closeErr, closer.Close())
 		}
 		s.closeErr = errors.Join(s.closeErr, s.store.Close())
+		s.closeErr = errors.Join(s.closeErr, s.homeLock.Release())
 	})
 	return s.closeErr
 }
@@ -252,9 +265,11 @@ func resolveHome(value string) (string, error) {
 func (s *Server) routes() chi.Router {
 	r := chi.NewRouter()
 	r.Use(requestLogger)
+	r.Get("/healthz", s.healthz)
 	r.Get("/api/health", s.health)
 	r.Get("/api/types", s.listTypes)
 	r.Post("/api/types/import-claude", s.importClaudeType)
+	r.Get("/api/comments/pending", s.pendingComments)
 	r.Get("/api/artifacts", s.listArtifacts)
 	r.Post("/api/artifacts", s.createArtifact)
 	r.Get("/api/artifacts/{id}", s.getArtifact)
@@ -284,9 +299,6 @@ func (s *Server) routes() chi.Router {
 	r.Post("/api/artifacts/{id}/snapshot", s.snapshotArtifact)
 	r.Post("/api/artifacts/{id}/export", s.exportArtifact)
 	r.Get("/api/artifacts/{id}/export/download", s.downloadExport)
-	// Internal companion endpoint used by the stdio MCP server after direct
-	// store mutations. It emits a real event and remains harmless to callers.
-	r.Post("/api/artifacts/{id}/notify", s.notifyArtifact)
 	r.Get("/ws", s.websocket)
 	r.Get("/*", s.serveUI)
 	r.Head("/*", s.serveUI)

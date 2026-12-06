@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/agent-studio/studio/internal/types"
+	"github.com/agent-studio/studio/internal/versioning"
 	"github.com/agent-studio/studio/internal/webui"
 	"github.com/go-chi/chi/v5"
 )
@@ -20,14 +22,7 @@ func (s *Server) artifact(id string) (*types.Artifact, error) {
 	if strings.TrimSpace(id) == "" {
 		return nil, fmt.Errorf("%w: artifact id is required", errInvalidRequest)
 	}
-	artifact, err := s.store.Get(id)
-	if err != nil {
-		return nil, err
-	}
-	if artifact.RootDir == "" {
-		return nil, fmt.Errorf("%w: artifact root is empty", errInvalidRequest)
-	}
-	return artifact, nil
+	return s.store.Get(id)
 }
 
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
@@ -36,10 +31,14 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	files, err := relativeFiles(artifact.RootDir)
+	manifest, err := s.versioning.Manifest(r.Context(), artifact.ID, 0)
 	if err != nil {
 		writeServiceError(w, err)
 		return
+	}
+	files := make([]string, 0, len(manifest))
+	for _, f := range manifest {
+		files = append(files, f.Path)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
@@ -50,17 +49,13 @@ func (s *Server) getFile(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	rel, absolute, err := confinedFile(artifact.RootDir, r.URL.Query().Get("path"))
+	rawPath := r.URL.Query().Get("path")
+	data, meta, err := s.versioning.ReadFile(r.Context(), artifact.ID, 0, rawPath)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	data, err := os.ReadFile(absolute)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "content": string(data)})
+	writeJSON(w, http.StatusOK, map[string]any{"path": meta.Path, "content": string(data)})
 }
 
 func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
@@ -69,8 +64,8 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	rel, absolute, err := confinedFile(artifact.RootDir, r.URL.Query().Get("path"))
-	if err != nil {
+	rawPath := r.URL.Query().Get("path")
+	if err := versioning.ValidatePath(rawPath); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -86,12 +81,21 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := []byte(*body.Content)
-	if err := writeFileAtomic(absolute, data, 0o644); err != nil {
+	res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
+		ArtifactID: artifact.ID,
+		Kind:       "file",
+		Principal:  principalFromRequest(r, ""),
+		Changes:    []versioning.Change{{Path: rawPath, Content: data}},
+	})
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	s.emit("files.changed", artifact.ID, map[string]any{"paths": []string{rel}})
-	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "bytes": len(data)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":    rawPath,
+		"bytes":   len(data),
+		"version": res.Version.Number,
+	})
 }
 
 func (s *Server) serveArtifactFile(w http.ResponseWriter, r *http.Request) {
@@ -104,13 +108,8 @@ func (s *Server) serveArtifactFile(w http.ResponseWriter, r *http.Request) {
 	if rel == "" {
 		rel = defaultViewPath(artifact)
 	}
-	clean, absolute, err := confinedFile(artifact.RootDir, rel)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	data, err := os.ReadFile(absolute)
-	if err != nil && os.IsNotExist(err) && (clean == "support.js" || strings.HasSuffix(clean, "/support.js")) {
+	data, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, 0, rel)
+	if errors.Is(err, os.ErrNotExist) && (rel == "support.js" || strings.HasSuffix(rel, "/support.js")) {
 		data = []byte(fallbackSupportJS)
 		err = nil
 	}
@@ -120,124 +119,48 @@ func (s *Server) serveArtifactFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(w, r, clean, time.Time{}, bytes.NewReader(data))
+	http.ServeContent(w, r, rel, time.Time{}, bytes.NewReader(data))
 }
 
-func relativeFiles(root string) ([]string, error) {
-	files := make([]string, 0)
-	err := filepath.WalkDir(root, func(filePath string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(root, filePath)
-		if err != nil {
-			return err
-		}
-		files = append(files, filepath.ToSlash(rel))
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return files, nil
-}
-
-// confinedFile validates a slash-separated relative path and rejects every
-// symlink component. This prevents both lexical traversal and link-swap style
-// escapes for reads and writes.
-func confinedFile(root, relative string) (string, string, error) {
-	if relative == "" || strings.ContainsRune(relative, '\x00') || strings.Contains(relative, `\`) || strings.Contains(relative, ":") || path.IsAbs(relative) || filepath.IsAbs(relative) {
-		return "", "", unsafePath("unsafe file path %q", relative)
-	}
-	clean := path.Clean(relative)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", "", unsafePath("file path escapes artifact root: %q", relative)
-	}
-	canonicalRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", "", err
-	}
-	info, err := os.Stat(canonicalRoot)
-	if err != nil {
-		return "", "", err
-	}
-	if !info.IsDir() {
-		return "", "", unsafePath("artifact root is not a directory")
-	}
-	current := canonicalRoot
-	parts := strings.Split(clean, "/")
-	for index, part := range parts {
-		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
-		if os.IsNotExist(err) {
-			for _, remaining := range parts[index+1:] {
-				current = filepath.Join(current, remaining)
-			}
-			break
-		}
-		if err != nil {
-			return "", "", err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return "", "", unsafePath("symlink components are not allowed: %q", relative)
-		}
-		if index < len(parts)-1 && !info.IsDir() {
-			return "", "", unsafePath("path component %q is not a directory", part)
-		}
-	}
-	if resolved, err := filepath.EvalSymlinks(current); err == nil {
-		if !pathWithin(canonicalRoot, resolved) {
-			return "", "", unsafePath("resolved file path escapes artifact root")
-		}
-		if info, statErr := os.Stat(resolved); statErr == nil && info.IsDir() {
-			return "", "", unsafePath("file path names a directory")
-		}
-	} else if !os.IsNotExist(err) {
-		return "", "", err
-	}
-	return clean, current, nil
-}
-
-func pathWithin(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-}
-
-func writeFileAtomic(destination string, data []byte, mode os.FileMode) error {
+// writeExportFileAtomic writes an export artifact under <home>/exports/<id>/.
+// It is never used for artifact work trees under <home>/artifacts/<id>/.
+func writeExportFileAtomic(destination string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(destination), ".studio-write-*")
+	file, err := os.CreateTemp(filepath.Dir(destination), ".studio-export-*")
 	if err != nil {
 		return err
 	}
 	temporary := file.Name()
-	defer os.Remove(temporary)
+	closed := false
+	committed := false
+	defer func() {
+		if !closed {
+			_ = file.Close()
+		}
+		if !committed {
+			_ = os.Remove(temporary)
+		}
+	}()
 	if err := file.Chmod(mode); err != nil {
-		_ = file.Close()
 		return err
 	}
 	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
 		return err
 	}
 	if err := file.Sync(); err != nil {
-		_ = file.Close()
 		return err
 	}
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(temporary, destination)
+	closed = true
+	if err := os.Rename(temporary, destination); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func defaultViewPath(artifact *types.Artifact) string {
@@ -251,9 +174,6 @@ func defaultViewPath(artifact *types.Artifact) string {
 	case types.TypeMotion:
 		return "project/scenes/scene-01.html"
 	default:
-		if _, err := os.Stat(filepath.Join(artifact.RootDir, "index.html")); err == nil {
-			return "index.html"
-		}
 		return "index.html"
 	}
 }

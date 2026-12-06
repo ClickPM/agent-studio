@@ -1,0 +1,497 @@
+package versioning_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/agent-studio/studio/internal/blobstore"
+	"github.com/agent-studio/studio/internal/store"
+	"github.com/agent-studio/studio/internal/types"
+	"github.com/agent-studio/studio/internal/versioning"
+)
+
+var testPrincipal = versioning.Principal{
+	TokenName:  "anonymous",
+	Actor:      "user",
+	AgentLabel: "test-agent/1.0",
+}
+
+func newTestService(t *testing.T, limits versioning.Limits) (*versioning.Service, *store.Store, string) {
+	t.Helper()
+	home := t.TempDir()
+	s, err := store.New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	bs, err := blobstore.New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := versioning.New(versioning.Config{Store: s, Blobs: bs, Limits: limits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, s, home
+}
+
+func TestValidatePathTable(t *testing.T) {
+	seg16 := strings.Repeat("a/", 15) + "f.txt"
+	seg17 := strings.Repeat("a/", 16) + "f.txt"
+	bytes512 := strings.Repeat("x", 512)
+	bytes513 := strings.Repeat("x", 513)
+
+	cases := []struct {
+		name string
+		path string
+		ok   bool
+	}{
+		{"simple", "project/home.dc.html", true},
+		{"dotfile_allowed", ".artifact.json", true},
+		{"depth_16", seg16, true},
+		{"len_512", bytes512, true},
+		{"empty", "", false},
+		{"leading_slash", "/etc/passwd", false},
+		{"trailing_slash", "project/", false},
+		{"dot_segment", "project/./dot.txt", false},
+		{"dot_only", ".", false},
+		{"dotdot_root", "../escape.txt", false},
+		{"dotdot_nested", "project/../../escape.txt", false},
+		{"empty_segment", "project//double.txt", false},
+		{"backslash", `project\evil.txt`, false},
+		{"colon_drive", "C:evil.txt", false},
+		{"colon_stream", "project/file:stream", false},
+		{"nul_char", "project/a\x00b.txt", false},
+		{"newline_char", "project/a\nb.txt", false},
+		{"tab_char", "project/a\tb.txt", false},
+		{"del_char", "project/a\x7fb.txt", false},
+		{"reserved_studio_dir", ".studio/x", false},
+		{"reserved_studio_root", ".studio", false},
+		{"reserved_studio_upper", ".STUDIO/secret", false},
+		{"depth_17", seg17, false},
+		{"len_513", bytes513, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := versioning.ValidatePath(tc.path)
+			if tc.ok && err != nil {
+				t.Fatalf("ValidatePath(%q) = %v, want nil", tc.path, err)
+			}
+			if !tc.ok {
+				var unsafe *versioning.UnsafePathError
+				if !errors.As(err, &unsafe) {
+					t.Fatalf("ValidatePath(%q) = %v, want *UnsafePathError", tc.path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCaseCollisionAndFileDirCollision(t *testing.T) {
+	svc, _, _ := newTestService(t, versioning.Limits{})
+	ctx := context.Background()
+
+	created, err := svc.Commit(ctx, versioning.CommitRequest{
+		Kind:      "create",
+		Principal: testPrincipal,
+		Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "Collision Test"},
+		Changes:   []versioning.Change{{Path: "project/notes.txt", Content: []byte("hello")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Artifact.ID
+
+	// Case-folding collision against existing manifest entry.
+	_, err = svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID: id,
+		Kind:       "file",
+		Principal:  testPrincipal,
+		Changes:    []versioning.Change{{Path: "project/NOTES.txt", Content: []byte("clash")}},
+	})
+	var unsafe *versioning.UnsafePathError
+	if !errors.As(err, &unsafe) {
+		t.Fatalf("case collision err = %v, want *UnsafePathError", err)
+	}
+
+	// Case-folding collision within the same commit.
+	_, err = svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID: id,
+		Kind:       "file",
+		Principal:  testPrincipal,
+		Changes: []versioning.Change{
+			{Path: "a/One.txt", Content: []byte("1")},
+			{Path: "a/one.txt", Content: []byte("2")},
+		},
+	})
+	if !errors.As(err, &unsafe) {
+		t.Fatalf("intra-commit case collision err = %v, want *UnsafePathError", err)
+	}
+
+	// File vs directory prefix collision.
+	_, err = svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID: id,
+		Kind:       "file",
+		Principal:  testPrincipal,
+		Changes:    []versioning.Change{{Path: "project/notes.txt/child.txt", Content: []byte("clash")}},
+	})
+	if !errors.As(err, &unsafe) {
+		t.Fatalf("file/dir collision err = %v, want *UnsafePathError", err)
+	}
+
+	// Simultaneous delete + add (case-only rename) succeeds cleanly.
+	renamed, err := svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID: id,
+		Kind:       "file",
+		Principal:  testPrincipal,
+		Changes: []versioning.Change{
+			{Path: "project/notes.txt", Delete: true},
+			{Path: "project/NOTES.txt", Content: []byte("renamed")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("case-only rename failed: %v", err)
+	}
+	if renamed.Version.Number != 2 {
+		t.Fatalf("renamed version = %d, want 2", renamed.Version.Number)
+	}
+	data, _, err := svc.ReadFile(ctx, id, 0, "project/NOTES.txt")
+	if err != nil || string(data) != "renamed" {
+		t.Fatalf("ReadFile after rename = (%q, %v)", data, err)
+	}
+}
+
+func TestCommitUnchangedConflictRollbackAndDiff(t *testing.T) {
+	svc, _, home := newTestService(t, versioning.Limits{})
+	ctx := context.Background()
+
+	var events []*versioning.CommitResult
+	svc.SetOnCommit(func(res *versioning.CommitResult) {
+		events = append(events, res)
+	})
+
+	// v1: create
+	v1, err := svc.Commit(ctx, versioning.CommitRequest{
+		Kind:      "create",
+		Principal: testPrincipal,
+		Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "History Test"},
+		Changes: []versioning.Change{
+			{Path: "index.html", Content: []byte("<h1>v1</h1>")},
+			{Path: "assets/logo.txt", Content: []byte("logo-v1")},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v1.Artifact.ID
+	if v1.Unchanged || v1.Version.Number != 1 || len(events) != 1 {
+		t.Fatalf("v1 = %+v events=%d", v1, len(events))
+	}
+
+	// Unchanged commit creates no version and fires no event.
+	unchanged, err := svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID: id,
+		Kind:       "file",
+		Principal:  testPrincipal,
+		Changes:    []versioning.Change{{Path: "index.html", Content: []byte("<h1>v1</h1>")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !unchanged.Unchanged || unchanged.Version.Number != 1 || len(events) != 1 {
+		t.Fatalf("unchanged = %+v events=%d", unchanged, len(events))
+	}
+
+	// BaseVersion conflict returns typed ConflictError carrying current version.
+	stale := 0
+	_, err = svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID:  id,
+		BaseVersion: &stale,
+		Kind:        "file",
+		Principal:   testPrincipal,
+		Changes:     []versioning.Change{{Path: "index.html", Content: []byte("<h1>stale</h1>")}},
+	})
+	var conflict *versioning.ConflictError
+	if !errors.As(err, &conflict) || conflict.Current != 1 {
+		t.Fatalf("conflict err = %v, want ConflictError{Current:1}", err)
+	}
+
+	// Missing blob reference returns typed BlobMissingError.
+	_, err = svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID: id,
+		Kind:       "file",
+		Principal:  testPrincipal,
+		Changes:    []versioning.Change{{Path: "missing.bin", BlobSHA256: strings.Repeat("0", 64)}},
+	})
+	var blobMissing *versioning.BlobMissingError
+	if !errors.As(err, &blobMissing) {
+		t.Fatalf("missing blob err = %v, want *BlobMissingError", err)
+	}
+
+	// v2: modify index.html, delete assets/logo.txt (pruning empty assets dir), add sub/note.md.
+	base1 := 1
+	v2, err := svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID:  id,
+		BaseVersion: &base1,
+		Kind:        "file",
+		Principal:   testPrincipal,
+		Changes: []versioning.Change{
+			{Path: "index.html", Content: []byte("<h1>v2</h1>")},
+			{Path: "assets/logo.txt", Delete: true},
+			{Path: "sub/note.md", Content: []byte("added")},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2.Unchanged || v2.Version.Number != 2 {
+		t.Fatalf("v2 = %+v", v2)
+	}
+	// Empty assets directory should have been pruned by incremental materializer.
+	if _, err := os.Stat(filepath.Join(home, "artifacts", id, "assets")); !os.IsNotExist(err) {
+		t.Fatalf("empty directory assets was not pruned: %v", err)
+	}
+
+	// Diff v1 -> v2.
+	diff, err := svc.Diff(ctx, id, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diff.Added) != 1 || diff.Added[0].Path != "sub/note.md" {
+		t.Fatalf("diff.Added = %+v", diff.Added)
+	}
+	if len(diff.Deleted) != 1 || diff.Deleted[0].Path != "assets/logo.txt" {
+		t.Fatalf("diff.Deleted = %+v", diff.Deleted)
+	}
+	if len(diff.Modified) != 1 || diff.Modified[0].Path != "index.html" {
+		t.Fatalf("diff.Modified = %+v", diff.Modified)
+	}
+
+	// Rollback to v1 creates v3 with restored_from=1 and manifest equal to v1.
+	base2 := 2
+	v3, err := svc.Rollback(ctx, id, 1, &base2, testPrincipal, "restore initial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v3.Unchanged || v3.Version.Number != 3 || v3.Version.Kind != "rollback" {
+		t.Fatalf("v3 = %+v", v3)
+	}
+	if v3.Version.RestoredFrom == nil || *v3.Version.RestoredFrom != 1 {
+		t.Fatalf("v3.RestoredFrom = %v, want 1", v3.Version.RestoredFrom)
+	}
+	m1, err := svc.Manifest(ctx, id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m3, err := svc.Manifest(ctx, id, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m1) != len(m3) || m1[0] != m3[0] || m1[1] != m3[1] {
+		t.Fatalf("v3 manifest %+v != v1 manifest %+v", m3, m1)
+	}
+	diskHTML, err := os.ReadFile(filepath.Join(home, "artifacts", id, "index.html"))
+	if err != nil || string(diskHTML) != "<h1>v1</h1>" {
+		t.Fatalf("work tree after rollback = (%q, %v)", diskHTML, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "artifacts", id, "sub", "note.md")); !os.IsNotExist(err) {
+		t.Fatal("deleted file sub/note.md still on disk after rollback")
+	}
+
+	// Historical ReadFile still serves v2 bytes from blobs.
+	v2HTML, _, err := svc.ReadFile(ctx, id, 2, "index.html")
+	if err != nil || string(v2HTML) != "<h1>v2</h1>" {
+		t.Fatalf("historical ReadFile(v2) = (%q, %v)", v2HTML, err)
+	}
+}
+
+func TestFullRebuildMaterializationAndEmptyVersionDir(t *testing.T) {
+	svc, s, home := newTestService(t, versioning.Limits{})
+	ctx := context.Background()
+
+	// Empty artifact must still materialize an existing empty directory.
+	empty, err := svc.Commit(ctx, versioning.CommitRequest{
+		Kind:      "create",
+		Principal: testPrincipal,
+		Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "Empty"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(home, "artifacts", empty.Artifact.ID)); err != nil || !info.IsDir() {
+		t.Fatalf("empty artifact work dir missing: %v", err)
+	}
+
+	// Create populated artifact, corrupt work tree, mark materialized_version=0, run RepairAll.
+	created, err := svc.Commit(ctx, versioning.CommitRequest{
+		Kind:      "create",
+		Principal: testPrincipal,
+		Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "Repair"},
+		Changes: []versioning.Change{
+			{Path: "index.html", Content: []byte("<h1>good</h1>")},
+			{Path: "nested/a.txt", Content: []byte("alpha")},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(home, "artifacts", created.Artifact.ID)
+	if err := os.Remove(filepath.Join(workDir, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "nested", "a.txt"), []byte("corrupted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "stray.txt"), []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workDir, "straydir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "straydir", "junk.txt"), []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateMaterializedVersion(ctx, created.Artifact.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.RepairAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotIndex, err := os.ReadFile(filepath.Join(workDir, "index.html"))
+	if err != nil || string(gotIndex) != "<h1>good</h1>" {
+		t.Fatalf("repaired index.html = (%q, %v)", gotIndex, err)
+	}
+	gotNested, err := os.ReadFile(filepath.Join(workDir, "nested", "a.txt"))
+	if err != nil || string(gotNested) != "alpha" {
+		t.Fatalf("repaired nested/a.txt = (%q, %v)", gotNested, err)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "stray.txt")); !os.IsNotExist(err) {
+		t.Fatal("stray.txt remained after full rebuild")
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "straydir")); !os.IsNotExist(err) {
+		t.Fatal("straydir remained after full rebuild")
+	}
+	reloaded, err := s.Get(created.Artifact.ID)
+	if err != nil || reloaded.MaterializedVersion != 1 {
+		t.Fatalf("reloaded materialized_version = %+v %v", reloaded, err)
+	}
+}
+
+func TestVersionLimitsEnforced(t *testing.T) {
+	svc, _, _ := newTestService(t, versioning.Limits{MaxVersionFiles: 2, MaxVersionBytes: 10})
+	ctx := context.Background()
+
+	var tooLarge *versioning.TooLargeError
+	_, err := svc.Commit(ctx, versioning.CommitRequest{
+		Kind:      "create",
+		Principal: testPrincipal,
+		Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "Too Many Files"},
+		Changes: []versioning.Change{
+			{Path: "a.txt", Content: []byte("1")},
+			{Path: "b.txt", Content: []byte("2")},
+			{Path: "c.txt", Content: []byte("3")},
+		},
+	})
+	if !errors.As(err, &tooLarge) {
+		t.Fatalf("too many files err = %v, want *TooLargeError", err)
+	}
+
+	_, err = svc.Commit(ctx, versioning.CommitRequest{
+		Kind:      "create",
+		Principal: testPrincipal,
+		Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "Too Many Bytes"},
+		Changes: []versioning.Change{
+			{Path: "a.txt", Content: bytes.Repeat([]byte("a"), 6)},
+			{Path: "b.txt", Content: bytes.Repeat([]byte("b"), 6)},
+		},
+	})
+	if !errors.As(err, &tooLarge) {
+		t.Fatalf("too many bytes err = %v, want *TooLargeError", err)
+	}
+}
+
+func TestConcurrentCommitsNoLostUpdates(t *testing.T) {
+	svc, s, home := newTestService(t, versioning.Limits{})
+	ctx := context.Background()
+
+	created, err := svc.Commit(ctx, versioning.CommitRequest{
+		Kind:      "create",
+		Principal: testPrincipal,
+		Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "Concurrent"},
+		Changes:   []versioning.Change{{Path: "index.html", Content: []byte("base")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Artifact.ID
+
+	const workers = 24
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			_, err := svc.Commit(ctx, versioning.CommitRequest{
+				ArtifactID: id,
+				Kind:       "file",
+				Principal:  testPrincipal,
+				Changes: []versioning.Change{
+					{Path: fmt.Sprintf("par/%02d.txt", n), Content: []byte(fmt.Sprintf("worker-%02d", n))},
+				},
+			})
+			if err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	artifact, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHead := 1 + workers
+	if artifact.CurrentVersion != wantHead || artifact.MaterializedVersion != wantHead {
+		t.Fatalf("head=%d materialized=%d, want %d", artifact.CurrentVersion, artifact.MaterializedVersion, wantHead)
+	}
+
+	versions, err := s.ListVersions(ctx, id, 0, 0)
+	if err != nil || len(versions) != wantHead {
+		t.Fatalf("versions count = %d (err=%v), want %d", len(versions), err, wantHead)
+	}
+	for idx, vr := range versions {
+		wantNum := wantHead - idx
+		if vr.Number != wantNum {
+			t.Fatalf("non-contiguous version at idx %d: got %d, want %d", idx, vr.Number, wantNum)
+		}
+	}
+
+	manifest, err := svc.Manifest(ctx, id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest) != 1+workers {
+		t.Fatalf("HEAD manifest has %d files, want %d", len(manifest), 1+workers)
+	}
+	for i := 0; i < workers; i++ {
+		rel := fmt.Sprintf("par/%02d.txt", i)
+		disk, err := os.ReadFile(filepath.Join(home, "artifacts", id, filepath.FromSlash(rel)))
+		if err != nil || string(disk) != fmt.Sprintf("worker-%02d", i) {
+			t.Fatalf("disk %s = (%q, %v)", rel, disk, err)
+		}
+	}
+}

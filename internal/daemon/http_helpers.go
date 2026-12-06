@@ -10,14 +10,19 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"unicode"
 
+	"github.com/agent-studio/studio/internal/blobstore"
+	"github.com/agent-studio/studio/internal/store"
 	"github.com/agent-studio/studio/internal/types"
+	"github.com/agent-studio/studio/internal/versioning"
 	"github.com/gorilla/websocket"
 )
 
 type apiError struct {
-	Error string `json:"error"`
-	Code  string `json:"code,omitempty"`
+	Error   string `json:"error"`
+	Code    string `json:"code,omitempty"`
+	Details any    `json:"details,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -30,15 +35,31 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, apiError{Error: message, Code: code})
 }
 
+func writeErrorWithDetails(w http.ResponseWriter, status int, code, message string, details any) {
+	writeJSON(w, status, apiError{Error: message, Code: code, Details: details})
+}
+
 func writeServiceError(w http.ResponseWriter, err error) {
-	var pathErr *unsafePathError
+	var pathErr *versioning.UnsafePathError
+	var conflictErr *versioning.ConflictError
+	var blobErr *versioning.BlobMissingError
+	var tooLargeErr *versioning.TooLargeError
+	var invalidErr *versioning.InvalidRequestError
+	var maxBytesErr *http.MaxBytesError
+
 	switch {
 	case errors.As(err, &pathErr):
 		writeError(w, http.StatusBadRequest, "unsafe_path", err.Error())
+	case errors.As(err, &conflictErr):
+		writeErrorWithDetails(w, http.StatusConflict, "version_conflict", err.Error(), map[string]any{"currentVersion": conflictErr.Current})
+	case errors.As(err, &blobErr):
+		writeError(w, http.StatusUnprocessableEntity, "blob_missing", err.Error())
+	case errors.As(err, &tooLargeErr), errors.Is(err, blobstore.ErrTooLarge), errors.As(err, &maxBytesErr):
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
+	case errors.As(err, &invalidErr), errors.Is(err, store.ErrInvalidDataPath), errors.Is(err, errInvalidRequest):
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, os.ErrNotExist):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, errInvalidRequest):
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
 	}
@@ -46,12 +67,34 @@ func writeServiceError(w http.ResponseWriter, err error) {
 
 var errInvalidRequest = errors.New("invalid request")
 
-type unsafePathError struct{ message string }
+func principalFromRequest(r *http.Request, mcpSessionID string) versioning.Principal {
+	label := ""
+	if r != nil {
+		label = sanitizeAgentLabel(r.Header.Get("X-Studio-Agent"))
+	}
+	return versioning.Principal{
+		Actor:        "user",
+		TokenName:    "anonymous",
+		AgentLabel:   label,
+		MCPSessionID: mcpSessionID,
+	}
+}
 
-func (e *unsafePathError) Error() string { return e.message }
-
-func unsafePath(format string, args ...any) error {
-	return &unsafePathError{message: fmt.Sprintf(format, args...)}
+func sanitizeAgentLabel(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	runes := []rune(cleaned)
+	if len(runes) > 64 {
+		cleaned = strings.TrimSpace(string(runes[:64]))
+	}
+	return cleaned
 }
 
 func requestLogger(next http.Handler) http.Handler {
@@ -69,6 +112,10 @@ func decodeJSON(r *http.Request, target any) error {
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 64<<20))
 	if err := decoder.Decode(target); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return err
+		}
 		return fmt.Errorf("%w: %v", errInvalidRequest, err)
 	}
 	var extra any

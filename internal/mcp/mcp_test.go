@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"net/http"
@@ -50,12 +51,24 @@ func (fakeDaemonBrowser) CaptureFrames(context.Context, string, int, int, int, f
 	return nil, nil
 }
 func (fakeDaemonBrowser) TasteExtract(context.Context, string) (browser.TasteProfile, error) {
-	return browser.TasteProfile{}, nil
+	return browser.TasteProfile{
+		URL:          "https://example.test",
+		Palette:      []browser.ColorSample{{Color: "#ffffff", Count: 5, Role: "background"}, {Color: "#171717", Count: 4}, {Color: "#155eef", Count: 3}},
+		FontFamilies: []string{"Inter"}, Radii: []string{"8px"}, Spacing: []float64{8, 16},
+	}, nil
 }
 
 func newMCPTestService(t *testing.T) *Server {
 	t.Helper()
-	service, err := New(Config{HomeDir: t.TempDir(), Addr: "127.0.0.1:0"})
+	home := t.TempDir()
+	daemonServer, err := daemon.New(daemon.Config{HomeDir: home, Addr: "127.0.0.1:0", Browser: fakeDaemonBrowser{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = daemonServer.Close() })
+	httpServer := httptest.NewServer(daemonServer.Handler())
+	t.Cleanup(httpServer.Close)
+	service, err := New(Config{HomeDir: home, Addr: strings.TrimPrefix(httpServer.URL, "http://"), DaemonURL: httpServer.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,24 +164,29 @@ func TestMCPToolRegistrationAndArtifactActions(t *testing.T) {
 	}
 }
 
-func TestMCPGenerateDesignSystemDirect(t *testing.T) {
+func TestMCPGenerateDesignSystemViaDaemon(t *testing.T) {
 	service := newMCPTestService(t)
-	created := callTool(t, service.HandleArtifact, map[string]any{"action": "create", "type": "design-system", "title": "Direct Generation"})
+	created := callTool(t, service.HandleArtifact, map[string]any{"action": "create", "type": "design-system", "title": "Daemon Generation"})
 	dsID := artifactIDFromMCP(t, created)
 	dsRoot := filepath.Join(service.HomeDir(), "artifacts", dsID)
-	tokens := []byte(`{"name":"Direct Generation","themes":{"light":{"colors":{"primary":"#0f766e"}}}}` + "\n")
-	if err := os.WriteFile(filepath.Join(dsRoot, "project", "tokens.json"), tokens, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	callTool(t, service.HandleArtifactData, map[string]any{
+		"action": "set",
+		"id":     dsID,
+		"path":   "project/tokens.json",
+		"value": map[string]any{
+			"name":   "Daemon Generation",
+			"themes": map[string]any{"light": map[string]any{"colors": map[string]any{"primary": "#0f766e"}}},
+		},
+	})
 	value, err := service.GenerateDesignSystem(context.Background(), dsID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	result, ok := value.(map[string]any)
-	if !ok || result["ok"] != true || result["id"] != dsID {
+	if !ok || result["ok"] != true || result["id"] != dsID || result["version"] != float64(3) {
 		t.Fatalf("unexpected generate response: %#v", value)
 	}
-	files, ok := result["files"].([]string)
+	files, ok := result["files"].([]any)
 	if !ok || len(files) != 3 {
 		t.Fatalf("unexpected generated files: %#v", result["files"])
 	}
@@ -182,7 +200,7 @@ func TestMCPGenerateDesignSystemDirect(t *testing.T) {
 
 	design := callTool(t, service.HandleArtifact, map[string]any{"action": "create", "type": "design", "title": "Not a Design System"})
 	designID := artifactIDFromMCP(t, design)
-	if _, err := service.GenerateDesignSystem(context.Background(), designID); err == nil || err.Error() != "artifact is not a design-system" {
+	if _, err := service.GenerateDesignSystem(context.Background(), designID); err == nil || !strings.Contains(err.Error(), "artifact is not a design-system") {
 		t.Fatalf("generate non-design-system error = %v", err)
 	}
 }
@@ -246,7 +264,7 @@ func TestMCPAcceptsSnakeCaseAliases(t *testing.T) {
 	id := artifactIDFromMCP(t, design)
 	got := callTool(t, service.HandleArtifact, map[string]any{"action": "get", "id": id})
 	artifact := got["artifact"].(map[string]any)
-	if artifact["designSystemId"] != dsID || artifact["sessionId"] != "alias-session" || artifact["agentName"] != "alias-agent" {
+	if artifact["designSystemId"] != dsID || artifact["designSystemVersion"] != float64(1) || artifact["currentVersion"] != float64(1) {
 		t.Fatalf("snake_case create aliases were not persisted: %#v", artifact)
 	}
 	installed := callTool(t, service.HandleArtifact, map[string]any{"action": "install_ds", "id": id, "design_system_id": dsID})
@@ -267,34 +285,53 @@ func TestMCPAcceptsSnakeCaseAliases(t *testing.T) {
 	}
 }
 
+func TestMCPFailsWhenDaemonUnreachableNoLocalFallback(t *testing.T) {
+	home := t.TempDir()
+	service, err := New(Config{
+		HomeDir:   home,
+		Addr:      "127.0.0.1:1",
+		DaemonURL: "http://127.0.0.1:1",
+		DaemonStarter: func(context.Context, StartConfig) error {
+			return errors.New("daemon unavailable")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	if _, err := service.Artifact(context.Background(), map[string]any{"action": "create", "type": "page", "title": "Offline"}); err == nil {
+		t.Fatal("expected error when daemon is unreachable")
+	}
+	if _, err := os.Stat(filepath.Join(home, "studio.db")); !os.IsNotExist(err) {
+		t.Fatalf("MCP opened/created studio.db directly without a daemon: %v", err)
+	}
+}
+
 func TestMCPOpenPreferEmbeddedAndSystemBrowser(t *testing.T) {
 	var healthCalls int32
 	var viewCalls int32
 	var openCalls int32
 	var starterCalls int32
 	home := t.TempDir()
+	const id = "artifact-open-test"
 	daemonServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/health" {
+		switch {
+		case r.URL.Path == "/api/health":
 			atomic.AddInt32(&healthCalls, 1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "home": home})
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/a/") {
+		case r.URL.Path == "/api/artifacts/"+id:
+			_ = json.NewEncoder(w).Encode(map[string]any{"artifact": map[string]any{"id": id}})
+		case strings.HasPrefix(r.URL.Path, "/a/"):
 			atomic.AddInt32(&viewCalls, 1)
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte("Agent Studio"))
-			return
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	}))
 	defer daemonServer.Close()
-	creator, err := New(Config{HomeDir: home})
-	if err != nil {
-		t.Fatal(err)
-	}
-	createdDirect := callTool(t, creator.HandleArtifact, map[string]any{"action": "create", "type": "page", "title": "Open Test"})
-	id := artifactIDFromMCP(t, createdDirect)
-	_ = creator.Close()
+
 	service, err := New(Config{
 		HomeDir: home, Addr: "127.0.0.1:4810", DaemonURL: daemonServer.URL,
 		Opener:        func(string) error { atomic.AddInt32(&openCalls, 1); return nil },
@@ -346,7 +383,7 @@ func TestMCPTasteSnapshotAndExportUseRealServices(t *testing.T) {
 	created := callTool(t, service.HandleArtifact, map[string]any{"action": "create", "type": "design-system", "title": "Taste Target"})
 	id := artifactIDFromMCP(t, created)
 	tasted := callTool(t, service.HandleArtifact, map[string]any{"action": "taste", "id": id, "url": "https://example.test", "applyToTokens": true})
-	if tasted["profile"] == nil || tasted["tokens"] == nil {
+	if tasted["profile"] == nil || tasted["tokens"] == nil || tasted["version"] != float64(2) {
 		t.Fatalf("taste response: %#v", tasted)
 	}
 	if _, err := os.Stat(filepath.Join(home, "artifacts", id, "project", "tokens.css")); err != nil {

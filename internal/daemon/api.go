@@ -1,11 +1,15 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/agent-studio/studio/internal/conformance"
@@ -14,12 +18,24 @@ import (
 	"github.com/agent-studio/studio/internal/registry"
 	"github.com/agent-studio/studio/internal/store"
 	"github.com/agent-studio/studio/internal/types"
+	"github.com/agent-studio/studio/internal/versioning"
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 )
 
+const maxOptimisticRetries = 5
+
+func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": Version, "home": s.homeDir, "addr": s.Addr()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"version":       Version,
+		"home":          s.homeDir,
+		"addr":          s.Addr(),
+		"schemaVersion": store.SchemaVersion,
+	})
 }
 
 func (s *Server) listTypes(w http.ResponseWriter, _ *http.Request) {
@@ -66,6 +82,14 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		typeID := types.ArtifactTypeID(value)
 		filter.Type = &typeID
 	}
+	if projectRef := strings.TrimSpace(r.URL.Query().Get("project")); projectRef != "" {
+		proj, err := s.store.GetProject(r.Context(), projectRef)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		filter.ProjectID = proj.ID
+	}
 	artifacts, err := s.store.List(filter)
 	if err != nil {
 		writeServiceError(w, err)
@@ -79,6 +103,7 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createArtifact(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		Project        string               `json:"project"`
 		Type           types.ArtifactTypeID `json:"type"`
 		Title          string               `json:"title"`
 		DesignSystemID string               `json:"designSystemId"`
@@ -102,20 +127,15 @@ func (s *Server) createArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unknown_type", fmt.Sprintf("unknown artifact type %q", body.Type))
 		return
 	}
-	if strings.TrimSpace(body.Title) == "" {
-		body.Title = "Untitled " + spec.Name
+	title := strings.TrimSpace(body.Title)
+	if title == "" {
+		title = "Untitled " + spec.Name
 	}
-	artifact := &types.Artifact{
-		ID: uuid.NewString(), Type: body.Type, Title: strings.TrimSpace(body.Title),
-		RootDir:        filepath.Join(s.homeDir, "artifacts", uuid.NewString()),
-		DesignSystemID: body.DesignSystemID, SessionID: body.SessionID, AgentName: body.AgentName,
-	}
-	// Keep ID and directory name identical by construction.
-	artifact.RootDir = filepath.Join(s.homeDir, "artifacts", artifact.ID)
-	var ds *types.Artifact
+
+	var dsChanges []store.FileChange
+	var meta *versioning.MetadataUpdate
 	if body.DesignSystemID != "" {
-		var err error
-		ds, err = s.store.Get(body.DesignSystemID)
+		ds, err := s.store.Get(body.DesignSystemID)
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -124,51 +144,89 @@ func (s *Server) createArtifact(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_design_system", "designSystemId must reference a design-system artifact")
 			return
 		}
+		dsVer := ds.CurrentVersion
+		cssBytes, _, err := s.versioning.ReadFile(r.Context(), ds.ID, dsVer, "project/tokens.css")
+		if err != nil {
+			writeServiceError(w, fmt.Errorf("read generated tokens.css from design system %s: %w", ds.ID, err))
+			return
+		}
+		manifestBytes, _, err := s.versioning.ReadFile(r.Context(), ds.ID, dsVer, "project/manifest.json")
+		if err != nil {
+			writeServiceError(w, fmt.Errorf("read generated manifest.json from design system %s: %w", ds.ID, err))
+			return
+		}
+		dsChanges, err = store.ComputeInstallDesignSystemFiles(cssBytes, manifestBytes)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_design_system", err.Error())
+			return
+		}
+		dsIDCopy := ds.ID
+		meta = &versioning.MetadataUpdate{
+			DesignSystemID:      &dsIDCopy,
+			DesignSystemVersion: &dsVer,
+		}
 	}
-	if err := s.registry.Scaffold(body.Type, artifact.RootDir, artifact.Title); err != nil {
-		_ = os.RemoveAll(artifact.RootDir)
+
+	// Scaffold into an isolated temp dir, then collect every file as Changes so
+	// only the versioning materializer ever writes inside <home>/artifacts/<id>/.
+	scaffoldDir, err := os.MkdirTemp("", "studio-scaffold-*")
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	defer func() { _ = os.RemoveAll(scaffoldDir) }()
+
+	if err := s.registry.Scaffold(body.Type, scaffoldDir, title); err != nil {
 		writeError(w, http.StatusInternalServerError, "scaffold_failed", err.Error())
 		return
 	}
-	if err := s.store.Create(artifact); err != nil {
-		_ = os.RemoveAll(artifact.RootDir)
+	scaffoldFiles, err := collectDirectoryChanges(scaffoldDir)
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	rollback := func() {
-		_ = s.store.Delete(artifact.ID)
-		_ = os.RemoveAll(artifact.RootDir)
+
+	merged := make(map[string]versioning.Change, len(scaffoldFiles)+len(dsChanges)+3)
+	for _, ch := range scaffoldFiles {
+		merged[ch.Path] = ch
 	}
-	if artifact.Type == types.TypeDesignSystem {
-		if err := s.store.GenerateDesignSystem(artifact.RootDir); err != nil {
-			rollback()
-			writeServiceError(w, err)
+	if body.Type == types.TypeDesignSystem {
+		tokensCh, hasTokens := merged["project/tokens.json"]
+		if !hasTokens {
+			writeError(w, http.StatusInternalServerError, "scaffold_failed", "design-system scaffold did not emit project/tokens.json")
 			return
 		}
-	}
-	if ds != nil {
-		if err := s.store.InstallDesignSystem(ds, artifact); err != nil {
-			rollback()
-			writeServiceError(w, err)
-			return
-		}
-	}
-	if ds != nil {
-		updated, err := s.store.Get(artifact.ID)
+		generated, err := store.ComputeDesignSystemFiles(tokensCh.Content)
 		if err != nil {
-			rollback()
 			writeServiceError(w, err)
 			return
 		}
-		artifact = updated
+		for _, fc := range generated {
+			merged[fc.Path] = versioning.Change{Path: fc.Path, Content: fc.Content}
+		}
 	}
-	if err := s.addWatch(artifact); err != nil {
-		rollback()
+	for _, fc := range dsChanges {
+		merged[fc.Path] = versioning.Change{Path: fc.Path, Content: fc.Content}
+	}
+
+	changes := sortedChanges(merged)
+	res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
+		Kind:      "create",
+		Principal: principalFromRequest(r, body.SessionID),
+		Create: &versioning.CreateSpec{
+			ProjectID: body.Project,
+			Type:      body.Type,
+			Title:     title,
+		},
+		Changes:  changes,
+		Metadata: meta,
+	})
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	s.emit("artifact.created", artifact.ID, artifact)
-	writeJSON(w, http.StatusCreated, map[string]any{"artifact": artifact})
+	s.emit("artifact.created", res.Artifact.ID, res.Artifact)
+	writeJSON(w, http.StatusCreated, map[string]any{"artifact": res.Artifact})
 }
 
 func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
@@ -182,10 +240,14 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "unknown_type", "artifact type is not registered")
 		return
 	}
-	files, err := relativeFiles(artifact.RootDir)
+	manifest, err := s.versioning.Manifest(r.Context(), artifact.ID, 0)
 	if err != nil {
 		writeServiceError(w, err)
 		return
+	}
+	files := make([]string, 0, len(manifest))
+	for _, f := range manifest {
+		files = append(files, f.Path)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"artifact": artifact, "typeSpec": spec, "files": files})
 }
@@ -204,71 +266,47 @@ func (s *Server) updateArtifact(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	if body.Title != nil {
-		if strings.TrimSpace(*body.Title) == "" {
-			writeError(w, http.StatusBadRequest, "invalid_request", "title cannot be empty")
-			return
-		}
-		artifact.Title = strings.TrimSpace(*body.Title)
-	}
-	if body.DesignSystemID != nil && *body.DesignSystemID != "" {
-		ds, err := s.store.Get(*body.DesignSystemID)
-		if err != nil {
-			writeServiceError(w, err)
-			return
-		}
-		if ds.Type != types.TypeDesignSystem {
-			writeError(w, http.StatusBadRequest, "invalid_design_system", "designSystemId must reference a design-system artifact")
-			return
-		}
-		if err := s.store.InstallDesignSystem(ds, artifact); err != nil {
-			writeServiceError(w, err)
-			return
-		}
-	} else if body.DesignSystemID != nil {
-		artifact.DesignSystemID = ""
-	}
-	if err := s.store.Update(artifact); err != nil {
-		writeServiceError(w, err)
+	if body.Title != nil && strings.TrimSpace(*body.Title) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "title cannot be empty")
 		return
 	}
-	artifact, err = s.store.Get(artifact.ID)
+	if body.DesignSystemID != nil && *body.DesignSystemID != "" {
+		if body.Title != nil {
+			if _, err := s.store.UpdateMetadata(artifact.ID, body.Title, nil, false); err != nil {
+				writeServiceError(w, err)
+				return
+			}
+		}
+		res, status, code, msg, err := s.commitInstallDesignSystem(r.Context(), r, artifact.ID, *body.DesignSystemID, nil)
+		if err != nil {
+			if status > 0 {
+				writeError(w, status, code, msg)
+			} else {
+				writeServiceError(w, err)
+			}
+			return
+		}
+		s.emit("artifact.updated", res.Artifact.ID, res.Artifact)
+		writeJSON(w, http.StatusOK, map[string]any{"artifact": res.Artifact, "version": res.Version.Number})
+		return
+	}
+	clearDS := body.DesignSystemID != nil && *body.DesignSystemID == ""
+	updated, err := s.store.UpdateMetadata(artifact.ID, body.Title, nil, clearDS)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	s.emit("artifact.updated", artifact.ID, artifact)
-	writeJSON(w, http.StatusOK, map[string]any{"artifact": artifact})
+	s.emit("artifact.updated", updated.ID, updated)
+	writeJSON(w, http.StatusOK, map[string]any{"artifact": updated})
 }
 
 func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	artifact, err := s.artifact(id)
-	if err != nil {
-		writeServiceError(w, err)
+	if strings.TrimSpace(id) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "artifact id is required")
 		return
 	}
-	expected := filepath.Join(s.homeDir, "artifacts", id)
-	canonicalExpected, err := filepath.EvalSymlinks(expected)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	resolved, err := filepath.EvalSymlinks(artifact.RootDir)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	if filepath.Clean(resolved) != filepath.Clean(canonicalExpected) {
-		writeError(w, http.StatusConflict, "unsafe_artifact_root", "artifact root is not the managed artifact directory")
-		return
-	}
-	s.removeWatch(artifact.RootDir)
-	if err := s.store.Delete(id); err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	if err := os.RemoveAll(artifact.RootDir); err != nil {
+	if err := s.versioning.DeleteArtifact(r.Context(), id); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -296,44 +334,68 @@ func (s *Server) patchDC(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	rel, absolute, err := confinedFile(artifact.RootDir, body.Path)
-	if err != nil {
+	if err := versioning.ValidatePath(body.Path); err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	if !strings.HasSuffix(strings.ToLower(rel), ".dc.html") {
+	if !strings.HasSuffix(strings.ToLower(body.Path), ".dc.html") {
 		writeError(w, http.StatusBadRequest, "invalid_request", "DC patch path must end in .dc.html")
 		return
 	}
-	data, err := os.ReadFile(absolute)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	source := string(data)
-	var patched string
 	switch body.Mode {
-	case "range":
-		patched, err = dc.PatchRange(source, dc.SourceRange{Start: body.Start, End: body.End}, body.Replacement)
-	case "text":
-		patched, err = dc.PatchText(source, body.OldText, body.NewText)
-	case "props":
-		patched, err = dc.PatchProps(source, body.Props)
+	case "range", "text", "props":
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_request", "mode must be range, text, or props")
 		return
 	}
+
+	principal := principalFromRequest(r, "")
+	var patched string
+	res, err := s.retryCommit(r.Context(), artifact.ID, nil, func(head int) (*versioning.CommitRequest, error) {
+		data, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, body.Path)
+		if err != nil {
+			return nil, err
+		}
+		source := string(data)
+		switch body.Mode {
+		case "range":
+			patched, err = dc.PatchRange(source, dc.SourceRange{Start: body.Start, End: body.End}, body.Replacement)
+		case "text":
+			patched, err = dc.PatchText(source, body.OldText, body.NewText)
+		case "props":
+			patched, err = dc.PatchProps(source, body.Props)
+		}
+		if err != nil {
+			return nil, &patchFailedError{err: err}
+		}
+		base := head
+		return &versioning.CommitRequest{
+			ArtifactID:  artifact.ID,
+			BaseVersion: &base,
+			Kind:        "dc_patch",
+			Principal:   principal,
+			Changes:     []versioning.Change{{Path: body.Path, Content: []byte(patched)}},
+		}, nil
+	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "patch_failed", err.Error())
-		return
-	}
-	if err := writeFileAtomic(absolute, []byte(patched), 0o644); err != nil {
+		var patchErr *patchFailedError
+		if errors.As(err, &patchErr) {
+			writeError(w, http.StatusBadRequest, "patch_failed", patchErr.err.Error())
+			return
+		}
 		writeServiceError(w, err)
 		return
 	}
-	s.emit("files.changed", artifact.ID, map[string]any{"paths": []string{rel}})
-	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "content": patched})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":    body.Path,
+		"content": patched,
+		"version": res.Version.Number,
+	})
 }
+
+type patchFailedError struct{ err error }
+
+func (e *patchFailedError) Error() string { return e.err.Error() }
 
 func (s *Server) getData(w http.ResponseWriter, r *http.Request) {
 	artifact, err := s.artifact(chi.URLParam(r, "id"))
@@ -343,18 +405,33 @@ func (s *Server) getData(w http.ResponseWriter, r *http.Request) {
 	}
 	rel := r.URL.Query().Get("path")
 	if rel == "" || strings.HasSuffix(rel, "/") {
-		entries, err := s.store.ListData(artifact, rel)
+		manifest, err := s.versioning.Manifest(r.Context(), artifact.ID, 0)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
-		if entries == nil {
-			entries = make([]store.DataEntry, 0)
+		mfiles := make([]store.ManifestFile, 0, len(manifest))
+		for _, f := range manifest {
+			mfiles = append(mfiles, store.ManifestFile{Path: f.Path, Size: f.Size})
+		}
+		entries, err := store.ListDataFromManifest(mfiles, rel)
+		if err != nil {
+			writeServiceError(w, err)
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 		return
 	}
-	value, err := s.store.GetData(artifact, rel)
+	if err := store.ValidateDataPath(rel, true); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	data, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, 0, rel)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	value, err := store.DecodeData(data)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -369,7 +446,8 @@ func (s *Server) setData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Value json.RawMessage `json:"value"`
+		Value       json.RawMessage `json:"value"`
+		BaseVersion *int            `json:"baseVersion"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -385,12 +463,23 @@ func (s *Server) setData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := r.URL.Query().Get("path")
-	if err := s.store.SetData(artifact, rel, value); err != nil {
+	change, err := store.ComputeSetData(rel, value)
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	s.emit("files.changed", artifact.ID, map[string]any{"paths": []string{rel}})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
+		ArtifactID:  artifact.ID,
+		BaseVersion: body.BaseVersion,
+		Kind:        "data",
+		Principal:   principalFromRequest(r, ""),
+		Changes:     []versioning.Change{{Path: change.Path, Content: change.Content}},
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number})
 }
 
 func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
@@ -400,7 +489,8 @@ func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Patch map[string]any `json:"patch"`
+		Patch       map[string]any `json:"patch"`
+		BaseVersion *int           `json:"baseVersion"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -411,12 +501,34 @@ func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := r.URL.Query().Get("path")
-	if err := s.store.PatchData(artifact, rel, body.Patch); err != nil {
+	if err := store.ValidateDataPath(rel, true); err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	s.emit("files.changed", artifact.ID, map[string]any{"paths": []string{rel}})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	principal := principalFromRequest(r, "")
+	res, err := s.retryCommit(r.Context(), artifact.ID, body.BaseVersion, func(head int) (*versioning.CommitRequest, error) {
+		data, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, rel)
+		if err != nil {
+			return nil, err
+		}
+		change, err := store.ComputePatchData(rel, data, body.Patch)
+		if err != nil {
+			return nil, &versioning.InvalidRequestError{Reason: err.Error()}
+		}
+		base := head
+		return &versioning.CommitRequest{
+			ArtifactID:  artifact.ID,
+			BaseVersion: &base,
+			Kind:        "data",
+			Principal:   principal,
+			Changes:     []versioning.Change{{Path: change.Path, Content: change.Content}},
+		}, nil
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number})
 }
 
 func (s *Server) deleteData(w http.ResponseWriter, r *http.Request) {
@@ -426,12 +538,35 @@ func (s *Server) deleteData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := r.URL.Query().Get("path")
-	if err := s.store.DeleteData(artifact, rel); err != nil {
+	if err := store.ValidateDataPath(rel, true); err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	s.emit("files.changed", artifact.ID, map[string]any{"paths": []string{rel}})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	principal := principalFromRequest(r, "")
+	res, err := s.retryCommit(r.Context(), artifact.ID, nil, func(head int) (*versioning.CommitRequest, error) {
+		_, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, rel)
+		exists := err == nil
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		change, err := store.ComputeDeleteData(rel, exists)
+		if err != nil {
+			return nil, err
+		}
+		base := head
+		return &versioning.CommitRequest{
+			ArtifactID:  artifact.ID,
+			BaseVersion: &base,
+			Kind:        "data",
+			Principal:   principal,
+			Changes:     []versioning.Change{{Path: change.Path, Delete: true}},
+		}, nil
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number})
 }
 
 func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
@@ -441,7 +576,8 @@ func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Operations *[]store.DataOperation `json:"operations"`
+		Operations  *[]store.DataOperation `json:"operations"`
+		BaseVersion *int                   `json:"baseVersion"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -451,16 +587,44 @@ func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "operations is required")
 		return
 	}
-	if err := s.store.BatchData(artifact, *body.Operations); err != nil {
+	if len(*body.Operations) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": artifact.CurrentVersion})
+		return
+	}
+	principal := principalFromRequest(r, "")
+	res, err := s.retryCommit(r.Context(), artifact.ID, body.BaseVersion, func(head int) (*versioning.CommitRequest, error) {
+		readCurrent := func(p string) ([]byte, bool, error) {
+			data, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, p)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, false, nil
+			}
+			if err != nil {
+				return nil, false, err
+			}
+			return data, true, nil
+		}
+		fileChanges, err := store.ComputeBatchData(*body.Operations, readCurrent)
+		if err != nil {
+			return nil, classifyDataError(err)
+		}
+		changes := make([]versioning.Change, 0, len(fileChanges))
+		for _, fc := range fileChanges {
+			changes = append(changes, versioning.Change{Path: fc.Path, Delete: fc.Delete, Content: fc.Content})
+		}
+		base := head
+		return &versioning.CommitRequest{
+			ArtifactID:  artifact.ID,
+			BaseVersion: &base,
+			Kind:        "data",
+			Principal:   principal,
+			Changes:     changes,
+		}, nil
+	})
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	paths := make([]string, 0, len(*body.Operations))
-	for _, operation := range *body.Operations {
-		paths = append(paths, operation.Path)
-	}
-	s.emit("files.changed", artifact.ID, map[string]any{"paths": paths})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number})
 }
 
 func (s *Server) evalSheet(w http.ResponseWriter, r *http.Request) {
@@ -485,13 +649,18 @@ func (s *Server) evalSheet(w http.ResponseWriter, r *http.Request) {
 	if body.Path == "" {
 		body.Path = "sheet/sheet.json"
 	}
-	rel, absolute, err := confinedFile(artifact.RootDir, body.Path)
+	if err := versioning.ValidatePath(body.Path); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	workDir, err := s.versioning.EnsureMaterialized(r.Context(), artifact.ID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	if rel == "sheet/sheet.json" {
-		effectiveRoot, cleanup, err := compatibleSheetRoot(artifact.RootDir)
+	absolute := filepath.Join(workDir, filepath.FromSlash(body.Path))
+	if body.Path == "sheet/sheet.json" {
+		effectiveRoot, cleanup, err := compatibleSheetRoot(workDir)
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -530,17 +699,21 @@ func (s *Server) importCSV(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_csv", err.Error())
 		return
 	}
-	rel, absolute, err := confinedFile(artifact.RootDir, "sheet/sheet.json")
+	res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
+		ArtifactID: artifact.ID,
+		Kind:       "csv_import",
+		Principal:  principalFromRequest(r, ""),
+		Changes:    []versioning.Change{{Path: "sheet/sheet.json", Content: sheet}},
+	})
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	if err := writeFileAtomic(absolute, sheet, 0o644); err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	s.emit("files.changed", artifact.ID, map[string]any{"paths": []string{rel}})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sheet": json.RawMessage(sheet)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"sheet":   json.RawMessage(sheet),
+		"version": res.Version.Number,
+	})
 }
 
 func (s *Server) listComments(w http.ResponseWriter, r *http.Request) {
@@ -550,6 +723,27 @@ func (s *Server) listComments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	comments, err := s.store.ListComments(artifact.ID, r.URL.Query().Get("includeResolved") == "1")
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if comments == nil {
+		comments = make([]*types.Comment, 0)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"comments": comments})
+}
+
+func (s *Server) pendingComments(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := store.PendingCommentsFilter{
+		Project:    strings.TrimSpace(q.Get("project")),
+		ArtifactID: strings.TrimSpace(q.Get("artifact")),
+		SessionID:  strings.TrimSpace(q.Get("sessionId")),
+	}
+	if filter.ArtifactID == "" {
+		filter.ArtifactID = strings.TrimSpace(q.Get("artifactId"))
+	}
+	comments, err := s.store.PendingComments(filter)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -579,6 +773,7 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 	if body.Author == "" {
 		body.Author = "user"
 	}
+	principal := principalFromRequest(r, "")
 	var comment *types.Comment
 	if body.ParentID != "" {
 		parent, err := s.store.GetComment(body.ParentID)
@@ -590,13 +785,21 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_parent", "parent comment belongs to another artifact")
 			return
 		}
-		comment, err = s.store.ReplyComment(body.ParentID, body.Author, body.Body, body.Anchor)
+		comment, err = s.store.ReplyComment(body.ParentID, body.Author, body.Body, body.Anchor, principal.Actor, principal.TokenName)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 	} else {
-		comment, err = s.store.AddComment(&types.Comment{ArtifactID: artifact.ID, Author: body.Author, Body: body.Body, Anchor: body.Anchor})
+		comment, err = s.store.AddComment(&types.Comment{
+			ArtifactID:    artifact.ID,
+			VersionNumber: artifact.CurrentVersion,
+			Actor:         principal.Actor,
+			TokenName:     principal.TokenName,
+			Author:        body.Author,
+			Body:          body.Body,
+			Anchor:        body.Anchor,
+		})
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -633,7 +836,8 @@ func (s *Server) replyComment(w http.ResponseWriter, r *http.Request) {
 	if body.Author == "" {
 		body.Author = "user"
 	}
-	comment, err := s.store.ReplyComment(parent.ID, body.Author, body.Body, body.Anchor)
+	principal := principalFromRequest(r, "")
+	comment, err := s.store.ReplyComment(parent.ID, body.Author, body.Body, body.Anchor, principal.Actor, principal.TokenName)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -676,7 +880,12 @@ func (s *Server) checkArtifact(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	diagnostics, err := conformance.CheckArtifact(artifact.RootDir, artifact.Type)
+	workDir, err := s.versioning.EnsureMaterialized(r.Context(), artifact.ID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	diagnostics, err := conformance.CheckArtifact(workDir, artifact.Type)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -709,12 +918,38 @@ func (s *Server) generateDesignSystem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_artifact_type", "artifact is not a design-system")
 		return
 	}
-	if err := s.store.GenerateDesignSystem(artifact.RootDir); err != nil {
+	principal := principalFromRequest(r, "")
+	res, err := s.retryCommit(r.Context(), artifact.ID, nil, func(head int) (*versioning.CommitRequest, error) {
+		tokensJSON, _, err := s.versioning.ReadFile(r.Context(), artifact.ID, head, "project/tokens.json")
+		if err != nil {
+			return nil, err
+		}
+		fileChanges, err := store.ComputeDesignSystemFiles(tokensJSON)
+		if err != nil {
+			return nil, &versioning.InvalidRequestError{Reason: err.Error()}
+		}
+		changes := make([]versioning.Change, 0, len(fileChanges))
+		for _, fc := range fileChanges {
+			changes = append(changes, versioning.Change{Path: fc.Path, Content: fc.Content})
+		}
+		base := head
+		return &versioning.CommitRequest{
+			ArtifactID:  artifact.ID,
+			BaseVersion: &base,
+			Kind:        "ds_generate",
+			Principal:   principal,
+			Changes:     changes,
+		}, nil
+	})
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	s.emit("files.changed", artifact.ID, map[string]any{"paths": []string{"project/tokens.css", "project/DESIGN.md", "project/manifest.json"}})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "files": []string{"project/tokens.css", "project/DESIGN.md", "project/manifest.json"}})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"files":   []string{"project/tokens.css", "project/DESIGN.md", "project/manifest.json"},
+		"version": res.Version.Number,
+	})
 }
 
 func (s *Server) installDesignSystem(w http.ResponseWriter, r *http.Request) {
@@ -725,6 +960,7 @@ func (s *Server) installDesignSystem(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		DesignSystemID string `json:"designSystemId"`
+		BaseVersion    *int   `json:"baseVersion"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -734,54 +970,157 @@ func (s *Server) installDesignSystem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "designSystemId is required")
 		return
 	}
-	ds, err := s.store.Get(body.DesignSystemID)
+	res, status, code, msg, err := s.commitInstallDesignSystem(r.Context(), r, artifact.ID, body.DesignSystemID, body.BaseVersion)
 	if err != nil {
-		writeServiceError(w, err)
+		if status > 0 {
+			writeError(w, status, code, msg)
+		} else {
+			writeServiceError(w, err)
+		}
 		return
 	}
-	if ds.Type != types.TypeDesignSystem {
-		writeError(w, http.StatusBadRequest, "invalid_design_system", "designSystemId must reference a design-system artifact")
-		return
-	}
-	if err := s.store.InstallDesignSystem(ds, artifact); err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	artifact, err = s.store.Get(artifact.ID)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	s.emit("artifact.updated", artifact.ID, artifact)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "artifact": artifact})
+	s.emit("artifact.updated", res.Artifact.ID, res.Artifact)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"artifact": res.Artifact,
+		"version":  res.Version.Number,
+	})
 }
 
-func (s *Server) notifyArtifact(w http.ResponseWriter, r *http.Request) {
-	artifact, err := s.artifact(chi.URLParam(r, "id"))
+func (s *Server) commitInstallDesignSystem(ctx context.Context, r *http.Request, targetID, dsID string, baseVersion *int) (*versioning.CommitResult, int, string, string, error) {
+	if dsID == targetID {
+		return nil, http.StatusBadRequest, "invalid_design_system", "cannot install a design system into itself", errors.New("self install")
+	}
+	ds, err := s.store.GetContext(ctx, dsID)
 	if err != nil {
-		writeServiceError(w, err)
-		return
+		return nil, 0, "", "", err
 	}
-	var body struct {
-		Type    string `json:"type"`
-		Payload any    `json:"payload"`
+	if ds.Type != types.TypeDesignSystem {
+		return nil, http.StatusBadRequest, "invalid_design_system", "designSystemId must reference a design-system artifact", errors.New("not a design-system")
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := decodeJSON(r, &body); err != nil {
-			writeServiceError(w, err)
-			return
+	dsVer := ds.CurrentVersion
+	cssBytes, _, err := s.versioning.ReadFile(ctx, ds.ID, dsVer, "project/tokens.css")
+	if err != nil {
+		return nil, 0, "", "", fmt.Errorf("read generated tokens.css from %s: %w", ds.ID, err)
+	}
+	manifestBytes, _, err := s.versioning.ReadFile(ctx, ds.ID, dsVer, "project/manifest.json")
+	if err != nil {
+		return nil, 0, "", "", fmt.Errorf("read generated manifest.json from %s: %w", ds.ID, err)
+	}
+	fileChanges, err := store.ComputeInstallDesignSystemFiles(cssBytes, manifestBytes)
+	if err != nil {
+		return nil, http.StatusBadRequest, "invalid_design_system", err.Error(), err
+	}
+	changes := make([]versioning.Change, 0, len(fileChanges))
+	for _, fc := range fileChanges {
+		changes = append(changes, versioning.Change{Path: fc.Path, Content: fc.Content})
+	}
+	dsIDCopy := ds.ID
+	res, err := s.versioning.Commit(ctx, versioning.CommitRequest{
+		ArtifactID:  targetID,
+		BaseVersion: baseVersion,
+		Kind:        "ds_install",
+		Principal:   principalFromRequest(r, ""),
+		Changes:     changes,
+		Metadata: &versioning.MetadataUpdate{
+			DesignSystemID:      &dsIDCopy,
+			DesignSystemVersion: &dsVer,
+		},
+	})
+	if err != nil {
+		return nil, 0, "", "", err
+	}
+	return res, 0, "", "", nil
+}
+
+// retryCommit performs read-modify-commit with optimistic locking. When callerBase
+// is non-nil, no retry is attempted so caller conflicts return 409 immediately.
+func (s *Server) retryCommit(ctx context.Context, artifactID string, callerBase *int, build func(head int) (*versioning.CommitRequest, error)) (*versioning.CommitResult, error) {
+	attempts := maxOptimisticRetries
+	if callerBase != nil {
+		attempts = 1
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
+		var head int
+		if callerBase != nil {
+			head = *callerBase
+		} else {
+			art, err := s.store.GetContext(ctx, artifactID)
+			if err != nil {
+				return nil, err
+			}
+			head = art.CurrentVersion
 		}
+		req, err := build(head)
+		if err != nil {
+			return nil, err
+		}
+		if callerBase != nil {
+			req.BaseVersion = callerBase
+		}
+		res, err := s.versioning.Commit(ctx, *req)
+		if err == nil {
+			return res, nil
+		}
+		var conflict *versioning.ConflictError
+		if callerBase == nil && errors.As(err, &conflict) && attempt < attempts-1 {
+			continue
+		}
+		return nil, err
 	}
-	eventType := body.Type
-	if eventType == "" {
-		eventType = "files.changed"
+	return nil, &versioning.ConflictError{}
+}
+
+func classifyDataError(err error) error {
+	var unsafe *versioning.UnsafePathError
+	if errors.As(err, &unsafe) || errors.Is(err, os.ErrNotExist) || errors.Is(err, store.ErrInvalidDataPath) {
+		return err
 	}
-	switch eventType {
-	case "files.changed", "comment.created", "comment.updated", "artifact.updated":
-	default:
-		writeError(w, http.StatusBadRequest, "invalid_event", "unsupported event type")
-		return
+	return &versioning.InvalidRequestError{Reason: err.Error()}
+}
+
+func collectDirectoryChanges(root string) ([]versioning.Change, error) {
+	var changes []versioning.Change
+	err := filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if current == root || entry.IsDir() {
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("scaffold produced unexpected symlink %s", current)
+		}
+		rel, err := filepath.Rel(root, current)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(current)
+		if err != nil {
+			return err
+		}
+		changes = append(changes, versioning.Change{
+			Path:    filepath.ToSlash(rel),
+			Content: data,
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	s.emit(eventType, artifact.ID, body.Payload)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
+	return changes, nil
+}
+
+func sortedChanges(byPath map[string]versioning.Change) []versioning.Change {
+	keys := make([]string, 0, len(byPath))
+	for k := range byPath {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]versioning.Change, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, byPath[k])
+	}
+	return out
 }

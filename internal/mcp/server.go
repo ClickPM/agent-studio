@@ -1,9 +1,9 @@
-// Package mcp exposes Agent Studio's three unified MCP tools over stdio.
+// Package mcp exposes Agent Studio's MCP tools over stdio, delegating all
+// artifact, data, comment, and rendering operations to the daemon HTTP API.
 package mcp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,7 +17,6 @@ import (
 
 	"github.com/agent-studio/studio/internal/browser"
 	"github.com/agent-studio/studio/internal/registry"
-	"github.com/agent-studio/studio/internal/store"
 	mcp "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
@@ -27,8 +26,9 @@ const Version = "0.1.0"
 type mcpCallToolRequest = mcp.CallToolRequest
 type mcpCallToolResult = mcp.CallToolResult
 
-// Browser is the renderer used by the taste action. Snapshot/export are routed
-// through the daemon so they always use its /files URLs and lazy controller.
+// Browser is the renderer used by standalone TasteURL without an artifact.
+// All artifact-scoped actions (including taste with applyToTokens, snapshot,
+// and export) route through the daemon HTTP API.
 type Browser interface {
 	TasteExtract(ctx context.Context, targetURL string) (browser.TasteProfile, error)
 	Close() error
@@ -54,18 +54,21 @@ type StartConfig struct {
 	URL     string
 }
 
-// Server owns the MCP tool registry and the direct store/registry services.
+// Server owns the MCP tool registry and HTTP daemon client. It never opens
+// studio.db directly.
 type Server struct {
 	homeDir       string
 	addr          string
 	daemonURL     string
 	daemonMu      sync.RWMutex
-	store         *store.Store
 	registry      *registry.Registry
 	opener        func(string) error
 	daemonStarter func(context.Context, StartConfig) error
 	client        *http.Client
 	mcp           *mcpserver.MCPServer
+
+	starterMu       sync.Mutex
+	lastStarterExit <-chan error
 
 	browserMu      sync.Mutex
 	browser        Browser
@@ -75,7 +78,7 @@ type Server struct {
 	closeErr       error
 }
 
-// New opens the index and registers Artifact, ArtifactData, and ArtifactComments.
+// New initializes the MCP server without opening studio.db.
 func New(cfg Config) (*Server, error) {
 	homeDir, err := resolveMCPHome(cfg.HomeDir)
 	if err != nil {
@@ -85,13 +88,8 @@ func New(cfg Config) (*Server, error) {
 	if addr == "" {
 		addr = "127.0.0.1:4810"
 	}
-	index, err := store.New(homeDir)
-	if err != nil {
-		return nil, err
-	}
 	catalogue := registry.NewRegistry()
 	if err := catalogue.LoadCustomTypes(homeDir); err != nil {
-		_ = index.Close()
 		return nil, err
 	}
 	daemonURL := strings.TrimRight(strings.TrimSpace(cfg.DaemonURL), "/")
@@ -107,7 +105,7 @@ func New(cfg Config) (*Server, error) {
 		renderer = &lazyMCPBrowser{factory: cfg.BrowserFactory}
 	}
 	s := &Server{
-		homeDir: homeDir, addr: addr, daemonURL: daemonURL, store: index, registry: catalogue,
+		homeDir: homeDir, addr: addr, daemonURL: daemonURL, registry: catalogue,
 		opener: cfg.Opener, daemonStarter: cfg.DaemonStarter, client: client,
 		browser: renderer, browserFactory: cfg.BrowserFactory,
 	}
@@ -133,7 +131,7 @@ func (s *Server) ServeStdio(ctx context.Context) error {
 	return mcpserver.ServeStdio(s.mcp, mcpserver.WithStdioContextFunc(func(context.Context) context.Context { return ctx }))
 }
 
-// Close releases direct-store and browser resources.
+// Close releases optional standalone browser resources.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
 		s.browserMu.Lock()
@@ -143,7 +141,6 @@ func (s *Server) Close() error {
 		if renderer != nil {
 			s.closeErr = errors.Join(s.closeErr, renderer.Close())
 		}
-		s.closeErr = errors.Join(s.closeErr, s.store.Close())
 	})
 	return s.closeErr
 }
@@ -236,7 +233,7 @@ func resolveMCPHome(value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Join(absolute, "artifacts"), 0o755); err != nil {
+	if err := os.MkdirAll(absolute, 0o755); err != nil {
 		return "", err
 	}
 	return filepath.Clean(absolute), nil
@@ -276,9 +273,4 @@ func defaultOpener(target string) error {
 		_ = command.Process.Kill()
 		return fmt.Errorf("system browser opener timed out")
 	}
-}
-
-func mustJSON(value any) string {
-	data, _ := json.Marshal(value)
-	return string(data)
 }

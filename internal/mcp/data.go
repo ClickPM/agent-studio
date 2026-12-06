@@ -4,86 +4,76 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
-
-	"github.com/agent-studio/studio/internal/store"
 )
 
-// ArtifactData executes confined structured-data actions directly on Store.
+type dataOperation struct {
+	Action string `json:"action"`
+	Path   string `json:"path"`
+	Value  any    `json:"value,omitempty"`
+}
+
+// ArtifactData executes confined structured-data actions through the daemon HTTP API.
 func (s *Server) ArtifactData(ctx context.Context, args map[string]any) (any, error) {
 	action := strings.ToLower(strings.TrimSpace(argString(args, "action")))
-	artifact, err := s.requireArtifact(args)
+	id, err := requireID(args)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.ensureDaemon(ctx); err != nil {
+		return nil, err
+	}
 	rel := argString(args, "path")
+	base := "/api/artifacts/" + url.PathEscape(id) + "/data"
+	headers := agentHeaders(args)
+	var result map[string]any
+
 	switch action {
 	case "get":
-		value, err := s.store.GetData(artifact, rel)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"path": rel, "value": value}, nil
+		err = s.doDaemonJSON(ctx, http.MethodGet, base+"?path="+url.QueryEscape(rel), nil, &result)
 	case "list":
-		entries, err := s.store.ListData(artifact, rel)
-		if err != nil {
-			return nil, err
+		dir := rel
+		if dir != "" && !strings.HasSuffix(dir, "/") {
+			dir += "/"
 		}
-		if entries == nil {
-			entries = make([]store.DataEntry, 0)
-		}
-		return map[string]any{"entries": entries}, nil
+		err = s.doDaemonJSON(ctx, http.MethodGet, base+"?path="+url.QueryEscape(dir), nil, &result)
 	case "set":
 		value, ok := args["value"]
 		if !ok {
 			return nil, fmt.Errorf("value is required")
 		}
-		if err := s.store.SetData(artifact, rel, value); err != nil {
-			return nil, err
-		}
-		s.notifyDaemon(ctx, artifact.ID, "files.changed", map[string]any{"paths": []string{rel}})
-		return map[string]any{"ok": true}, nil
+		err = s.doDaemonJSONWithHeaders(ctx, http.MethodPut, base+"?path="+url.QueryEscape(rel), headers, map[string]any{"value": value}, &result)
 	case "patch":
 		patch, ok := args["patch"].(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("patch must be a JSON object")
 		}
-		if err := s.store.PatchData(artifact, rel, patch); err != nil {
-			return nil, err
-		}
-		s.notifyDaemon(ctx, artifact.ID, "files.changed", map[string]any{"paths": []string{rel}})
-		return map[string]any{"ok": true}, nil
+		err = s.doDaemonJSONWithHeaders(ctx, http.MethodPatch, base+"?path="+url.QueryEscape(rel), headers, map[string]any{"patch": patch}, &result)
 	case "delete":
-		if err := s.store.DeleteData(artifact, rel); err != nil {
-			return nil, err
-		}
-		s.notifyDaemon(ctx, artifact.ID, "files.changed", map[string]any{"paths": []string{rel}})
-		return map[string]any{"ok": true}, nil
+		err = s.doDaemonJSONWithHeaders(ctx, http.MethodDelete, base+"?path="+url.QueryEscape(rel), headers, nil, &result)
 	case "batch":
-		operations, err := dataOperations(args["operations"])
-		if err != nil {
-			return nil, err
+		operations, parseErr := dataOperations(args["operations"])
+		if parseErr != nil {
+			return nil, parseErr
 		}
-		if err := s.store.BatchData(artifact, operations); err != nil {
-			return nil, err
-		}
-		paths := make([]string, 0, len(operations))
-		for _, operation := range operations {
-			paths = append(paths, operation.Path)
-		}
-		s.notifyDaemon(ctx, artifact.ID, "files.changed", map[string]any{"paths": paths})
-		return map[string]any{"ok": true}, nil
+		err = s.doDaemonJSONWithHeaders(ctx, http.MethodPost, base+"/batch", headers, map[string]any{"operations": operations}, &result)
 	default:
 		return nil, fmt.Errorf("unsupported ArtifactData action %q", action)
 	}
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
-func dataOperations(value any) ([]store.DataOperation, error) {
+func dataOperations(value any) ([]dataOperation, error) {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
-	var operations []store.DataOperation
+	var operations []dataOperation
 	if err := json.Unmarshal(data, &operations); err != nil {
 		return nil, fmt.Errorf("invalid operations: %w", err)
 	}

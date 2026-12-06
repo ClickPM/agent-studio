@@ -366,11 +366,17 @@ func TestDaemonFileConfinementSupportFallbackAndUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bodyBytes, _ := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	if response.StatusCode != http.StatusBadRequest {
-		t.Fatalf("symlink read status = %d, want 400", response.StatusCode)
+	// Reads come from the HEAD manifest via blobs, so a planted disk symlink is
+	// invisible (404) and cannot leak the outside file.
+	if response.StatusCode != http.StatusNotFound || bytes.Contains(bodyBytes, []byte("secret")) {
+		t.Fatalf("symlink read status = %d body=%q, want 404 without secret", response.StatusCode, bodyBytes)
 	}
-	a.request(http.MethodPut, "/api/artifacts/"+design.ID+"/data?path=../escape.json", map[string]any{"value": true}, http.StatusInternalServerError)
+	badData := a.request(http.MethodPut, "/api/artifacts/"+design.ID+"/data?path=../escape.json", map[string]any{"value": true}, http.StatusBadRequest)
+	if badData["code"] != "unsafe_path" {
+		t.Fatalf("unsafe data path code = %#v, want unsafe_path", badData["code"])
+	}
 	a.request(http.MethodGet, "/api/artifacts/"+design.ID+"/export/download?file=../studio.db", nil, http.StatusBadRequest)
 	a.request(http.MethodGet, "/api/not-a-route", nil, http.StatusNotFound)
 	ui := getBytes(t, a.http, "/a/"+design.ID, http.StatusOK)
