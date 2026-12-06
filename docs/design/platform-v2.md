@@ -89,7 +89,7 @@ Host 路由：请求 `Host` 等于 public authority → app router；等于 cont
 
 ### 4.2 浏览器会话
 
-- 一次性登录链接：`POST /api/auth/login-links {next}` → `{url, expiresAt}`，链接 `/auth/login?code=<32 字节随机>&next=/a/<id>`，TTL 120 秒、单次使用，库里存 hash。`GET /auth/login` 校验后签发会话 cookie 并 `303` 到 `next`（只接受以单个 `/` 开头的相对路径）。
+- 一次性登录链接：`POST /api/auth/login-links {next}` → `{url, expiresAt}`，链接 `/auth/login?code=<32 字节随机>&next=/a/<id>`，TTL 120 秒、单次使用，库里存 hash。`GET /auth/login` 校验后签发会话 cookie 并 `303` 到 `next`（只接受以单个 `/` 开头的相对路径，保留其查询串，如 `/a/<id>?panel=history`）。
 - 手工登录：`/login` 页粘贴 token → `POST /api/auth/session {token}`（同源 + Origin 校验）。
 - cookie：HttpOnly、SameSite=Strict、Path=/、Max-Age 30 天、滑动续期（≤5 分钟写一次 `last_seen_at`）；值为 32 字节随机，库里存 hash。`DELETE /api/auth/session` 注销。
 
@@ -283,7 +283,7 @@ func (s *Service) EnsureMaterialized(ctx, artifactID string) (workDir string, er
 
 ### 7.2 项目
 | `GET /api/projects` | `{projects:[{id, slug, name, description, designSystemId, artifactCount, updatedAt}]}` |
-| `POST /api/projects` | `{name, slug?, description?, designSystemId?}` → 201 |
+| `POST /api/projects` | `{name, slug?, description?, designSystemId?}` → 201；缺省 slug 由 name 推导：小写、非 `[a-z0-9]` 连续段替换为 `-`、去首尾 `-`（`Field Notes` → `field-notes`），推导结果冲突时追加 `-2`、`-3`… |
 | `GET/PATCH /api/projects/{idOrSlug}` | PATCH `{name?, description?, designSystemId?: string|null}` |
 
 ### 7.3 产物与版本
@@ -343,12 +343,14 @@ Presented   = { mode: 'navigated'|'opened_browser'|'already_visible'|'none'; cli
 
 presenter 规则（触发：agent 的 create / publish / edit / rollback / data 写 / open）：
 
-1. 有 `follow=true` 的已连接标签 → 选最近聚焦的那个；其 path 不是 `/a/{id}` 时发 `workbench.navigate`；`presented.mode = navigated`（已在该页则 `already_visible`）。标签收到 `version.created` 后自行刷新 iframe（新版本 URL 天然失效缓存）。
+1. 有 `follow=true` 的已连接标签 → 选最近聚焦的那个；其 path（忽略查询串）不是 `/a/{id}` 时发 `workbench.navigate`；`presented.mode = navigated`（已在该页则 `already_visible`，不导航，保留 `?panel=history` 等状态）。标签收到 `version.created` 后自行刷新 iframe（新版本 URL 天然失效缓存）。
 2. 无跟随标签、local 模式、`--open-browser auto`、未要求 `prefer_embedded`、且**本会话**尚未开过 → daemon 生成一次性登录链接并调用系统 opener（`open`/`xdg-open`/`rundll32`）；`mode = opened_browser`。会话键 = MCP session id，否则 `tokenName|agentLabel`；记录在内存（daemon 重启后重置）。用户关掉标签后不会被反复打扰，显式 `open` 除外。
 3. 其他情况 `mode = none`，返回 `viewUrl`、`loginUrl`（120 秒一次性）和 `hint`；stdio 薄客户端看到 `none` 且非 `prefer_embedded` 时在本机打开 `loginUrl`（每进程一次）。
 4. 有连接但都关闭了跟随 → 不导航、不开新窗，`mode = none`，`hint` 说明。
 
 `prefer_embedded` 来源：工具参数、请求头 `X-Studio-Prefer-Embedded: 1`、`studio mcp --prefer-embedded`。工作台顶栏提供"跟随 agent"开关（默认开，localStorage 记忆）。
+
+系统 opener：环境变量 `STUDIO_OPENER` 非空时，daemon 与 stdio 薄客户端都改为执行 `$STUDIO_OPENER <url>`（不经 shell），否则用 `open`/`xdg-open`/`rundll32 url.dll,FileProtocolHandler`。验收脚本统一设置它，任何测试都不得打开用户真实浏览器；Go 测试同样必须注入 opener。
 
 ## 9. MCP
 
@@ -415,6 +417,39 @@ Binary or large files: studio_upload then reference {path, blob}.
 - 画布顶栏：项目面包屑、版本徽标（`v12 · mac/claude-code · claude-code 1.2 · 2 分钟前`）、"跟随 agent"开关、历史按钮。
 - 版本历史抽屉：版本列表（号、作者 token、署名、时间、消息、kind、增删改计数；同一作者 5 分钟内连续版本折叠成组）；选中 → 该版本 iframe 预览 + 变更文件列表；选两版 → 文件级 diff，文本文件并排/统一行 diff（允许引入 `diff` npm 包）；"回滚到此版本"确认后调用 rollback。
 - iframe 一律用 `content-url` 返回的签名基址 + 版本号；版本变化即换 URL，不再用 `?v=revision`。
+- 未登录访问任何工作台路由 → 进入 `/login?next=<原路径+查询>`，登录后回到原路由。`/`、`/login`、`/p/*`、`/a/*` 的 HTML 外壳与 `/assets/*` 免鉴权，其余仍按第 4 节。
+- 查询参数：`?panel=history` 打开历史抽屉；`&v=N` 为抽屉内选中版本（画布仍显示 HEAD）；`&from=A&to=B` 为两版对比（与 `v` 互斥，设置一方清除另一方）；不带 `panel` 的 `?v=N` 为画布只读预览版本 N。
+
+### 11.1 UI 验收契约（`data-testid`，S5/S6 验收脚本依赖，不得改名）
+
+| testid | 位置 | 约定 |
+|---|---|---|
+| `login-form`、`token-input`、`login-submit`、`login-error` | `/login` | 错误 token 显示 `login-error` |
+| `logout` | 全局顶栏 | 调 `DELETE /api/auth/session` 后进入 `/login` |
+| `connection-status` | 全局顶栏 | `data-connected="true|false"` 反映 WS 状态 |
+| `follow-toggle` | 全局顶栏（所有已登录路由） | 按钮，`aria-pressed` 反映跟随状态，默认 `true`，localStorage 记忆 |
+| `project-card` | `/` | `data-slug`；点击进入 `/p/{slug}` |
+| `activity-item` | `/` 最近活动 | `data-artifact-id`；文本含产物标题与 agentLabel；随 `agent.activity` 实时追加 |
+| `new-project`、`project-name-input`、`project-create-submit` | `/` | 创建后跳到 `/p/{slug}` |
+| `artifact-row` | `/p/{slug}` | `data-id`、`data-type`，已删除行 `data-deleted="true"`；点击进入 `/a/{id}`；随 WS 事件实时增删 |
+| `artifact-search` | `/p/{slug}` | 文本框，按标题过滤 |
+| `type-filter` | `/p/{slug}` | 原生 `<select>`，option value 为类型 id，`""` 表示全部 |
+| `show-deleted` | `/p/{slug}` | 点击切换显示已删除产物 |
+| `artifact-restore` | 已删除的 `artifact-row` 内 | 调 restore |
+| `new-artifact`、`new-artifact-type`（原生 `<select>`，value 为类型 id）、`new-artifact-title`、`new-artifact-submit` | `/p/{slug}` | 在该项目内创建，成功后跳到 `/a/{id}` |
+| `breadcrumb-project` | 画布顶栏 | 文本为项目名，点击回 `/p/{slug}` |
+| `version-badge` | 画布顶栏 | `data-version` = 画布显示的版本号；文本含 `v{n}`、tokenName、agentLabel、相对时间 |
+| `canvas-frame` | 画布 | 展示产物 HTML 的主 iframe：`src` 为 content origin 签名 URL（含 `/{id}/v{n}/`），`sandbox` 属性存在且不含 `allow-same-origin`；新版本到达后不整页刷新、只换 `src` |
+| `readonly-banner` | `/a/{id}?v=N` | 只读预览提示 |
+| `history-toggle` | 画布顶栏 | 打开/关闭抽屉（同步 `?panel=history`） |
+| `history-panel` | 抽屉 | |
+| `version-item` | 抽屉 | `data-number`；文本含消息、tokenName、agentLabel、kind、增删改计数；点击其主体选中该版本（`&v=N`） |
+| `version-compare` | 每个 `version-item` 内的复选框 | 勾选两个版本 → `&from=min&to=max`；点击不触发选中 |
+| `version-group` | 抽屉 | 相邻且 `(tokenName, agentLabel)` 相同、相邻间隔 ≤5 分钟的 ≥2 个版本折叠为组；`data-count`、`aria-expanded`；展开时渲染其中的 `version-item` |
+| `version-preview-frame` | 抽屉 | 选中版本的预览 iframe，规则同 `canvas-frame` |
+| `diff-file` | 抽屉 | 当前变更列表（选中版本相对 N-1，或 from/to 对比，同一时刻只渲染一份）；`data-path`、`data-status="added|modified|deleted"`；点击显示 `diff-view` |
+| `diff-view` | 抽屉 | 所选文本文件的行级 diff（含旧行与新行文本） |
+| `version-restore`、`confirm-restore` | 抽屉选中版本详情（不在 `version-item` 内） | 页面内确认框（不得用 `window.confirm`），确认后调 rollback 并带 `baseVersion` |
 
 ## 12. Design System 与校验
 

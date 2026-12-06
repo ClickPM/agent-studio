@@ -15,6 +15,18 @@ HTTP_STATUS=""
 HTTP_BODY_FILE="$ACC_TMP/last-body"
 HTTP_HEADERS_FILE="$ACC_TMP/last-headers"
 
+# Design doc §8: when STUDIO_OPENER is set, the daemon and the stdio thin
+# client run it with the URL instead of the system opener. Acceptance runs
+# must never open the user's real browser, so every script records opens here.
+ACC_OPENER_LOG="$ACC_TMP/opener.log"
+cat >"$ACC_TMP/opener.sh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$(dirname "$0")/opener.log"
+EOF
+chmod +x "$ACC_TMP/opener.sh"
+export STUDIO_OPENER="$ACC_TMP/opener.sh"
+: >"$ACC_OPENER_LOG"
+
 acc_log() { printf '  [acc] %s\n' "$*" >&2; }
 acc_pass() { printf 'PASS %s\n' "$*"; }
 acc_fail() {
@@ -206,6 +218,117 @@ find_browser() {
     if [ -x "$candidate" ]; then echo "$candidate"; return; fi
   done
 }
+
+# --- MCP over Streamable HTTP (/mcp) ---
+MCP_SESSION=""
+MCP_ID=0
+MCP_OUT="$ACC_TMP/mcp.json"
+
+# mcp_rpc <method> <params-json> [extra curl args]  -> response object in $MCP_OUT
+mcp_rpc() {
+  local method="$1" params="$2"
+  shift 2
+  MCP_ID=$((MCP_ID + 1))
+  local payload
+  payload=$(jq -cn --arg m "$method" --argjson p "$params" --argjson id "$MCP_ID" '{jsonrpc:"2.0", id:$id, method:$m, params:$p}')
+  local session=()
+  if [ -n "$MCP_SESSION" ]; then session=(-H "Mcp-Session-Id: $MCP_SESSION"); fi
+  api POST /mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' ${session[@]+"${session[@]}"} --data-binary "$payload" "$@"
+  if grep -qi '^Content-Type: text/event-stream' "$HTTP_HEADERS_FILE"; then
+    sed -n 's/^data: //p' "$HTTP_BODY_FILE" | jq -c --argjson id "$MCP_ID" 'select(.id == $id)' >"$MCP_OUT"
+  else
+    cp "$HTTP_BODY_FILE" "$MCP_OUT"
+  fi
+}
+
+mcp_notify() {
+  local payload
+  payload=$(jq -cn --arg m "$1" '{jsonrpc:"2.0", method:$m}')
+  api POST /mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "Mcp-Session-Id: $MCP_SESSION" --data-binary "$payload"
+}
+
+mcp_init() {
+  MCP_SESSION=""
+  mcp_rpc initialize "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"$1\",\"version\":\"$2\"}}"
+  expect_status 200 "MCP initialize"
+  MCP_SESSION=$(grep -i '^Mcp-Session-Id:' "$HTTP_HEADERS_FILE" | tr -d '\r' | sed -E 's/^[^:]+: *//')
+  [ -n "$MCP_SESSION" ] || acc_fail "initialize returned no Mcp-Session-Id"
+  mcp_notify notifications/initialized
+}
+
+# tool <name> <args-json>: calls the tool; $TOOL_JSON holds the parsed JSON text payload.
+TOOL_JSON="$ACC_TMP/tool.json"
+tool() {
+  mcp_rpc tools/call "$(jq -cn --arg n "$1" --argjson a "$2" '{name:$n, arguments:$a}')"
+  expect_status 200 "tools/call $1"
+  jq -e '.result' "$MCP_OUT" >/dev/null || acc_fail "tools/call $1 returned no result: $(cat "$MCP_OUT")"
+  jq -r '[.result.content[] | select(.type=="text") | .text][0] // "null"' "$MCP_OUT" >"$TOOL_JSON"
+}
+tool_ok() {
+  tool "$1" "$2"
+  if [ "$(jq -r '.result.isError // false' "$MCP_OUT")" = "true" ]; then acc_fail "$1 failed: $(cat "$TOOL_JSON")"; fi
+}
+tool_err() {
+  local want="$3"
+  tool "$1" "$2"
+  [ "$(jq -r '.result.isError // false' "$MCP_OUT")" = "true" ] || acc_fail "$1 $2 should fail with $want: $(cat "$TOOL_JSON")"
+  assert_eq "$(jq -r .code "$TOOL_JSON")" "$want" "$1 error code"
+}
+tj() { jq -er "$1" "$TOOL_JSON"; }
+
+# --- real-browser UI probe (scripts/acceptance/uiprobe) ---
+ACC_PROBE="$ACC_TMP/uiprobe"
+PROBE_PID=""
+acc_build_probe() {
+  (cd "$ACC_ROOT" && go build -o "$ACC_PROBE" ./scripts/acceptance/uiprobe)
+}
+
+# probe_run <name> <profile-dir>: runs $ACC_TMP/<name>.json, output in $ACC_TMP/<name>.out
+probe_run() {
+  local name="$1" profile="$2"
+  mkdir -p "$profile"
+  if ! "$ACC_PROBE" --browser "$BROWSER" --profile "$profile" --steps "$ACC_TMP/$name.json" >"$ACC_TMP/$name.out" 2>"$ACC_TMP/$name.err"; then
+    cat "$ACC_TMP/$name.out" "$ACC_TMP/$name.err" >&2
+    acc_fail "UI probe '$name' failed"
+  fi
+}
+
+# probe_start <name> <profile-dir>: like probe_run, in the background (PROBE_PID).
+probe_start() {
+  local name="$1" profile="$2"
+  mkdir -p "$profile"
+  "$ACC_PROBE" --browser "$BROWSER" --profile "$profile" --steps "$ACC_TMP/$name.json" >"$ACC_TMP/$name.out" 2>"$ACC_TMP/$name.err" &
+  PROBE_PID=$!
+  ACC_PIDS+=("$PROBE_PID")
+}
+
+# probe_await <name> <marker-file>: wait until the background probe touches the marker.
+probe_await() {
+  local name="$1" marker="$2" attempt
+  for ((attempt = 0; attempt < 600; attempt++)); do
+    [ -e "$marker" ] && return 0
+    if ! kill -0 "$PROBE_PID" 2>/dev/null; then
+      wait "$PROBE_PID" 2>/dev/null || true
+      cat "$ACC_TMP/$name.out" "$ACC_TMP/$name.err" >&2
+      acc_fail "UI probe '$name' exited before reaching $(basename "$marker")"
+    fi
+    sleep 0.1
+  done
+  acc_fail "UI probe '$name' never reached $(basename "$marker")"
+}
+
+# probe_finish <name>: wait for the background probe and require success.
+probe_finish() {
+  local name="$1"
+  if ! wait "$PROBE_PID"; then
+    cat "$ACC_TMP/$name.out" "$ACC_TMP/$name.err" >&2
+    acc_fail "UI probe '$name' failed"
+  fi
+  PROBE_PID=""
+}
+
+# probe_value <name> <label>: the value printed by the step carrying that label.
+probe_value() { jq -r --arg l "$2" 'select(.label == $l) | .value' "$ACC_TMP/$1.out"; }
 
 # dump_dom <profile-dir> <url> [budget-ms]
 dump_dom() {

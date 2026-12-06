@@ -7,62 +7,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 EXPECTED_TOOLS="studio_check,studio_comments,studio_data,studio_delete,studio_design_system,studio_edit,studio_export,studio_history,studio_list,studio_open,studio_project,studio_publish,studio_quickstart,studio_read,studio_rollback,studio_snapshot,studio_upload"
 
-MCP_SESSION=""
-MCP_ID=0
-MCP_OUT="$ACC_TMP/mcp.json"
-
-# mcp_rpc <method> <params-json> [extra curl args]  -> response object in $MCP_OUT
-mcp_rpc() {
-  local method="$1" params="$2"
-  shift 2
-  MCP_ID=$((MCP_ID + 1))
-  local payload
-  payload=$(jq -cn --arg m "$method" --argjson p "$params" --argjson id "$MCP_ID" '{jsonrpc:"2.0", id:$id, method:$m, params:$p}')
-  local session=()
-  if [ -n "$MCP_SESSION" ]; then session=(-H "Mcp-Session-Id: $MCP_SESSION"); fi
-  api POST /mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' ${session[@]+"${session[@]}"} --data-binary "$payload" "$@"
-  if grep -qi '^Content-Type: text/event-stream' "$HTTP_HEADERS_FILE"; then
-    sed -n 's/^data: //p' "$HTTP_BODY_FILE" | jq -c --argjson id "$MCP_ID" 'select(.id == $id)' >"$MCP_OUT"
-  else
-    cp "$HTTP_BODY_FILE" "$MCP_OUT"
-  fi
-}
-
-mcp_notify() {
-  local payload
-  payload=$(jq -cn --arg m "$1" '{jsonrpc:"2.0", method:$m}')
-  api POST /mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "Mcp-Session-Id: $MCP_SESSION" --data-binary "$payload"
-}
-
-mcp_init() {
-  MCP_SESSION=""
-  mcp_rpc initialize "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"$1\",\"version\":\"$2\"}}"
-  expect_status 200 "MCP initialize"
-  MCP_SESSION=$(grep -i '^Mcp-Session-Id:' "$HTTP_HEADERS_FILE" | tr -d '\r' | sed -E 's/^[^:]+: *//')
-  [ -n "$MCP_SESSION" ] || acc_fail "initialize returned no Mcp-Session-Id"
-  mcp_notify notifications/initialized
-}
-
-# tool <name> <args-json>: calls the tool; $TOOL_JSON holds the parsed JSON text payload.
-TOOL_JSON="$ACC_TMP/tool.json"
-tool() {
-  mcp_rpc tools/call "$(jq -cn --arg n "$1" --argjson a "$2" '{name:$n, arguments:$a}')"
-  expect_status 200 "tools/call $1"
-  jq -e '.result' "$MCP_OUT" >/dev/null || acc_fail "tools/call $1 returned no result: $(cat "$MCP_OUT")"
-  jq -r '[.result.content[] | select(.type=="text") | .text][0] // "null"' "$MCP_OUT" >"$TOOL_JSON"
-}
-tool_ok() {
-  tool "$1" "$2"
-  if [ "$(jq -r '.result.isError // false' "$MCP_OUT")" = "true" ]; then acc_fail "$1 failed: $(cat "$TOOL_JSON")"; fi
-}
-tool_err() {
-  local want="$3"
-  tool "$1" "$2"
-  [ "$(jq -r '.result.isError // false' "$MCP_OUT")" = "true" ] || acc_fail "$1 $2 should fail with $want: $(cat "$TOOL_JSON")"
-  assert_eq "$(jq -r .code "$TOOL_JSON")" "$want" "$1 error code"
-}
-tj() { jq -er "$1" "$TOOL_JSON"; }
-
 acc_build
 H="$ACC_TMP/home"
 acc_start_daemon "$H"
