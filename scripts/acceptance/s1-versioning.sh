@@ -118,7 +118,18 @@ expect_status 400 "case-folding collision with project/notes.txt"
 assert_eq "$(version_count "$DESIGN")" "$V" "rejected writes create no versions"
 [ ! -e "$H/artifacts/escape.txt" ] && [ ! -e "$H/escape.txt" ] || acc_fail "path traversal wrote outside the artifact"
 assert_eq "$(cat "$H/artifacts/$DESIGN/project/notes.txt")" "hello" "case collision did not overwrite notes.txt"
-acc_pass "unsafe paths and case-folding collisions are rejected without writes"
+NFC_NAME=$(printf 'caf\303\251.txt')
+NFD_NAME=$(printf 'cafe\314\201.txt')
+api_json PUT "/api/artifacts/$DESIGN/file?path=$(urlenc "project/$NFC_NAME")" '{"content":"nfc"}'
+expect_status 200 "NFC file name"
+V=$(version_count "$DESIGN")
+api_json PUT "/api/artifacts/$DESIGN/file?path=$(urlenc "project/$NFD_NAME")" '{"content":"nfd"}'
+expect_status 400 "Unicode normalization collision (NFD vs existing NFC)"
+assert_eq "$(jbody .code)" "unsafe_path" "normalization collision code"
+assert_eq "$(version_count "$DESIGN")" "$V" "normalization collision creates no version"
+assert_eq "$(cat "$H/artifacts/$DESIGN/project/$NFC_NAME")" "nfc" "NFC file untouched"
+check_invariants
+acc_pass "unsafe paths, case-folding and Unicode-normalization collisions are rejected without writes"
 
 # --- concurrency: 20 parallel writers, no lost updates ---
 V=$(version_count "$DESIGN")

@@ -230,7 +230,7 @@ CREATE TABLE activity (
 - `artifacts.current_version = max(versions.number)`；版本号连续无洞。
 - `version_files` 引用的 blob 文件存在且 `sha256(文件) == blob_sha256`。
 - `materialized_version == current_version` 时，工作树文件集合与内容 == HEAD 清单（忽略空目录）。
-- 路径规则：相对、`/` 分隔、段非空、无 `.`/`..`、无 `\`、`:`、NUL、控制字符；≤512 字节；≤16 层；不得以 `.studio` 开头；同一清单内大小写折叠后不得冲突（macOS/Windows 大小写不敏感文件系统）。
+- 路径规则：相对、`/` 分隔、段非空、无 `.`/`..`、无 `\`、`:`、NUL、控制字符；≤512 字节；≤16 层；不得以 `.studio` 开头；同一清单内按"Unicode NFC 规范化 + Unicode 大小写折叠（`golang.org/x/text` 的 `norm.NFC` 与 `cases.Fold`）"得到的键不得冲突，文件与目录之间同样适用（macOS APFS 对规范化与大小写不敏感，Windows 对大小写不敏感）；路径按原样存储，不做改写。
 - 限额（可配置）：单 blob ≤100 MiB、单请求体 ≤64 MiB、单版本 ≤5000 文件且 ≤1 GiB。
 
 ### 5.4 删除与 GC
