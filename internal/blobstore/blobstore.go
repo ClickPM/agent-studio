@@ -23,6 +23,8 @@ var (
 	ErrTooLarge = errors.New("blobstore: blob exceeds maximum size")
 	// ErrInvalidHash is returned when a hash is not 64 lowercase hexadecimal chars.
 	ErrInvalidHash = errors.New("blobstore: invalid sha256 hex")
+	// ErrHashMismatch is returned when streamed bytes do not match expected SHA-256.
+	ErrHashMismatch = errors.New("blobstore: content sha256 mismatch")
 )
 
 // Store persists immutable content-addressed blobs on the local filesystem.
@@ -157,8 +159,17 @@ func (s *Store) PutBytes(data []byte) (string, int64, error) {
 // read-only (0444), and atomically renames it into place. Existing blobs are
 // never rewritten.
 func (s *Store) Put(r io.Reader) (string, int64, error) {
+	return s.PutVerified(r, "")
+}
+
+// PutVerified behaves like Put and, when expectedSHA256 is non-empty, verifies
+// the streamed digest before persisting anything outside <home>/blobs/tmp/.
+func (s *Store) PutVerified(r io.Reader, expectedSHA256 string) (string, int64, error) {
 	if r == nil {
 		return "", 0, errors.New("blobstore: reader is nil")
+	}
+	if expectedSHA256 != "" && !IsValidSHA256(expectedSHA256) {
+		return "", 0, fmt.Errorf("%w: %q", ErrInvalidHash, expectedSHA256)
 	}
 	if err := os.MkdirAll(s.tmpDir, 0o755); err != nil {
 		return "", 0, fmt.Errorf("blobstore: ensure tmp directory: %w", err)
@@ -190,6 +201,9 @@ func (s *Store) Put(r io.Reader) (string, int64, error) {
 	}
 
 	sum := hex.EncodeToString(hasher.Sum(nil))
+	if expectedSHA256 != "" && sum != expectedSHA256 {
+		return "", 0, fmt.Errorf("%w: expected %s, got %s", ErrHashMismatch, expectedSHA256, sum)
+	}
 	dest, err := s.Path(sum)
 	if err != nil {
 		return "", 0, err

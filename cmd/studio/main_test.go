@@ -106,8 +106,7 @@ func TestCLITypesCreateListCheckDataCommentsExportAndSkill(t *testing.T) {
 	}
 	var created struct {
 		Artifact struct {
-			ID      string `json:"id"`
-			RootDir string `json:"rootDir"`
+			ID string `json:"id"`
 		} `json:"artifact"`
 	}
 	if err := json.Unmarshal([]byte(output), &created); err != nil {
@@ -117,7 +116,7 @@ func TestCLITypesCreateListCheckDataCommentsExportAndSkill(t *testing.T) {
 		t.Fatalf("create returned no artifact: %s", output)
 	}
 	for _, file := range []string{"tokens.css", "DESIGN.md"} {
-		if _, err := os.Stat(filepath.Join(created.Artifact.RootDir, "project", file)); err != nil {
+		if _, err := os.Stat(filepath.Join(home, "artifacts", created.Artifact.ID, "project", file)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -257,8 +256,7 @@ func TestCLITypesFromAndCheckFailure(t *testing.T) {
 	}
 	var created struct {
 		Artifact struct {
-			ID      string `json:"id"`
-			RootDir string `json:"rootDir"`
+			ID string `json:"id"`
 		} `json:"artifact"`
 	}
 	if err := json.Unmarshal([]byte(output), &created); err != nil {
@@ -296,19 +294,19 @@ func TestCLIDSGenerateAndInstall(t *testing.T) {
 	}
 	var created struct {
 		Artifact struct {
-			ID      string `json:"id"`
-			RootDir string `json:"rootDir"`
+			ID string `json:"id"`
 		} `json:"artifact"`
 	}
 	if err := json.Unmarshal([]byte(output), &created); err != nil {
 		t.Fatalf("create design-system JSON: %v\n%s", err, output)
 	}
-	if created.Artifact.ID == "" || created.Artifact.RootDir == "" {
+	if created.Artifact.ID == "" {
 		t.Fatalf("create returned no design-system artifact: %s", output)
 	}
 	dsID := created.Artifact.ID
+	dsRoot := filepath.Join(home, "artifacts", dsID)
 
-	tokensPath := filepath.Join(created.Artifact.RootDir, "project", "tokens.json")
+	tokensPath := filepath.Join(dsRoot, "project", "tokens.json")
 	data, err := os.ReadFile(tokensPath)
 	if err != nil {
 		t.Fatal(err)
@@ -352,7 +350,7 @@ func TestCLIDSGenerateAndInstall(t *testing.T) {
 	if !generated.OK || len(generated.Files) != 3 {
 		t.Fatalf("unexpected ds generate response: %s", output)
 	}
-	css, err := os.ReadFile(filepath.Join(created.Artifact.RootDir, "project", "tokens.css"))
+	css, err := os.ReadFile(filepath.Join(dsRoot, "project", "tokens.css"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,10 +365,11 @@ func TestCLIDSGenerateAndInstall(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &created); err != nil {
 		t.Fatalf("create design JSON: %v\n%s", err, output)
 	}
-	if created.Artifact.ID == "" || created.Artifact.RootDir == "" {
+	if created.Artifact.ID == "" {
 		t.Fatalf("create returned no design artifact: %s", output)
 	}
 	designID := created.Artifact.ID
+	designRoot := filepath.Join(home, "artifacts", designID)
 
 	output, err = executeCLI(t, home, addr, "ds", "install", dsID, designID, "--json")
 	if err != nil {
@@ -389,7 +388,7 @@ func TestCLIDSGenerateAndInstall(t *testing.T) {
 	if !installed.OK || installed.Artifact.ID != designID || installed.Artifact.DesignSystemID != dsID {
 		t.Fatalf("unexpected ds install response: %s", output)
 	}
-	installedCSS, err := os.ReadFile(filepath.Join(created.Artifact.RootDir, "project", "design-system", "tokens.css"))
+	installedCSS, err := os.ReadFile(filepath.Join(designRoot, "project", "design-system", "tokens.css"))
 	if err != nil {
 		t.Fatal(err)
 	}

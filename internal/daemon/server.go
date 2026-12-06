@@ -45,29 +45,33 @@ type Browser interface {
 // Config configures a Server. Empty values select the documented defaults.
 // Browser, BrowserFactory, and Now are injectable for tests and embedders.
 type Config struct {
-	HomeDir        string
-	Addr           string
-	Mode           string // "local" (default) | "remote"
-	PublicURL      string // required in remote mode; auto-derived in local mode
-	ContentURL     string // required in remote mode; auto-derived in local mode
-	Now            func() time.Time
-	Browser        Browser
-	BrowserFactory func(context.Context) (Browser, error)
+	HomeDir         string
+	Addr            string
+	Mode            string // "local" (default) | "remote"
+	PublicURL       string // required in remote mode; auto-derived in local mode
+	ContentURL      string // required in remote mode; auto-derived in local mode
+	MaxBlobBytes    int64  // maximum size of a single blob (default blobstore.DefaultMaxSize)
+	MaxRequestBytes int64  // maximum JSON request body bytes (default DefaultMaxRequestBytes)
+	Now             func() time.Time
+	Browser         Browser
+	BrowserFactory  func(context.Context) (Browser, error)
 }
 
 // Server owns the daemon's resources. Handler may be used without Start,
 // which is useful for tests and for embedding the API in another HTTP server.
 type Server struct {
-	homeDir    string
-	mode       string
-	homeLock   *homeLock
-	store      *store.Store
-	blobs      *blobstore.Store
-	auth       *auth.Service
-	versioning *versioning.Service
-	registry   *registry.Registry
-	exporter   *exporters.Manager
-	browser    Browser
+	homeDir         string
+	mode            string
+	maxRequestBytes int64
+	homeLock        *homeLock
+	store           *store.Store
+	blobs           *blobstore.Store
+	auth            *auth.Service
+	versioning      *versioning.Service
+	registry        *registry.Registry
+	exporter        *exporters.Manager
+	browser         Browser
+	presenter       *presenter
 
 	explicitURLs bool
 
@@ -191,7 +195,15 @@ func New(cfg Config) (*Server, error) {
 		_ = lock.Release()
 		return nil, err
 	}
-	blobs, err := blobstore.New(homeDir)
+	maxBlobBytes := cfg.MaxBlobBytes
+	if maxBlobBytes <= 0 {
+		maxBlobBytes = blobstore.DefaultMaxSize
+	}
+	maxRequestBytes := cfg.MaxRequestBytes
+	if maxRequestBytes <= 0 {
+		maxRequestBytes = DefaultMaxRequestBytes
+	}
+	blobs, err := blobstore.NewWithMaxSize(homeDir, maxBlobBytes)
 	if err != nil {
 		_ = index.Close()
 		_ = lock.Release()
@@ -218,24 +230,27 @@ func New(cfg Config) (*Server, error) {
 	if renderer == nil {
 		renderer = &lazyBrowser{factory: cfg.BrowserFactory}
 	}
+	hub := newEventHub()
 	s := &Server{
-		homeDir:      homeDir,
-		mode:         mode,
-		addr:         addr,
-		homeLock:     lock,
-		store:        index,
-		blobs:        blobs,
-		auth:         authSvc,
-		versioning:   vers,
-		registry:     catalogue,
-		exporter:     exporters.NewManager(renderer),
-		browser:      renderer,
-		explicitURLs: explicitURLs,
-		publicSpec:   pubSpec,
-		contentSpec:  contentSpec,
-		hub:          newEventHub(),
-		readyCh:      make(chan struct{}),
+		homeDir:         homeDir,
+		mode:            mode,
+		maxRequestBytes: maxRequestBytes,
+		addr:            addr,
+		homeLock:        lock,
+		store:           index,
+		blobs:           blobs,
+		auth:            authSvc,
+		versioning:      vers,
+		registry:        catalogue,
+		exporter:        exporters.NewManager(renderer),
+		browser:         renderer,
+		explicitURLs:    explicitURLs,
+		publicSpec:      pubSpec,
+		contentSpec:     contentSpec,
+		hub:             hub,
+		readyCh:         make(chan struct{}),
 	}
+	s.presenter = newPresenter(hub, authSvc, s.PublicOrigin)
 	vers.SetOnCommit(s.onVersionCommit)
 	s.httpServer = &http.Server{
 		Handler:           s.Handler(),
@@ -564,16 +579,32 @@ func (s *Server) appRoutes() chi.Router {
 
 		r.Get("/api/types", s.listTypes)
 		r.Post("/api/types/import-claude", s.importClaudeType)
+		r.Get("/api/projects", s.listProjects)
+		r.Post("/api/projects", s.createProject)
+		r.Get("/api/projects/{idOrSlug}", s.getProject)
+		r.Patch("/api/projects/{idOrSlug}", s.updateProject)
+		r.Post("/api/blobs", s.uploadBlob)
+		r.Head("/api/blobs/{sha256}", s.headBlob)
+		r.Get("/api/activity", s.listActivity)
 		r.Get("/api/comments/pending", s.pendingComments)
 		r.Get("/api/artifacts", s.listArtifacts)
 		r.Post("/api/artifacts", s.createArtifact)
 		r.Get("/api/artifacts/{id}", s.getArtifact)
 		r.Patch("/api/artifacts/{id}", s.updateArtifact)
 		r.Delete("/api/artifacts/{id}", s.deleteArtifact)
+		r.Post("/api/artifacts/{id}/restore", s.restoreArtifact)
+		r.Post("/api/artifacts/{id}/versions", s.publishVersion)
+		r.Get("/api/artifacts/{id}/versions", s.listVersions)
+		r.Get("/api/artifacts/{id}/versions/{number}", s.getVersion)
+		r.Post("/api/artifacts/{id}/edits", s.editArtifact)
+		r.Post("/api/artifacts/{id}/rollback", s.rollbackArtifact)
+		r.Get("/api/artifacts/{id}/diff", s.diffArtifact)
+		r.Post("/api/artifacts/{id}/open", s.openArtifact)
 		r.Get("/api/artifacts/{id}/content-url", s.getContentURL)
 		r.Get("/api/artifacts/{id}/files", s.listFiles)
 		r.Get("/api/artifacts/{id}/file", s.getFile)
 		r.Put("/api/artifacts/{id}/file", s.putFile)
+		r.Get("/api/artifacts/{id}/raw/*", s.getRawFile)
 		r.Post("/api/artifacts/{id}/dc/patch", s.patchDC)
 		r.Get("/api/artifacts/{id}/data", s.getData)
 		r.Put("/api/artifacts/{id}/data", s.setData)
@@ -587,6 +618,7 @@ func (s *Server) appRoutes() chi.Router {
 		r.Post("/api/artifacts/{id}/comments/{commentId}/reply", s.replyComment)
 		r.Post("/api/artifacts/{id}/comments/{commentId}/resolve", s.resolveComment)
 		r.Post("/api/artifacts/{id}/check", s.checkArtifact)
+		r.Get("/api/artifacts/{id}/design-system", s.getDesignSystemStatus)
 		r.Post("/api/artifacts/{id}/design-system/generate", s.generateDesignSystem)
 		r.Post("/api/artifacts/{id}/design-system/install", s.installDesignSystem)
 		r.Post("/api/artifacts/{id}/taste", s.tasteArtifact)

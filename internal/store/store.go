@@ -230,6 +230,18 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return nil
 }
 
+// EnsureBlob inserts a blob metadata row if not already present.
+func (s *Store) EnsureBlob(ctx context.Context, sha256 string, size int64, createdAt time.Time) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)`,
+		sha256, size, formatTime(createdAt)); err != nil {
+		return fmt.Errorf("store: ensure blob %s: %w", sha256, err)
+	}
+	return nil
+}
+
 // EnsureBlobTx inserts a blob metadata row if not already present.
 func (s *Store) EnsureBlobTx(ctx context.Context, tx *sql.Tx, sha256 string, size int64, createdAt time.Time) error {
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)`,
@@ -244,14 +256,16 @@ func (s *Store) DefaultProject(ctx context.Context) (*types.Project, error) {
 	return s.GetProject(ctx, DefaultProjectSlug)
 }
 
-// GetProject retrieves a project by ID or slug.
+// GetProject retrieves a project by ID or slug, including its live artifact count.
 func (s *Store) GetProject(ctx context.Context, idOrSlug string) (*types.Project, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, slug, name, description, design_system_id, created_by, created_at, updated_at
-		 FROM projects WHERE id = ? OR slug = ?`, idOrSlug, idOrSlug)
+		`SELECT p.id, p.slug, p.name, p.description, p.design_system_id,
+		        (SELECT COUNT(*) FROM artifacts a WHERE a.project_id = p.id AND a.deleted_at IS NULL) AS artifact_count,
+		        p.created_by, p.created_at, p.updated_at
+		 FROM projects p WHERE p.id = ? OR p.slug = ?`, idOrSlug, idOrSlug)
 	project, err := scanProject(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("store: project %q: %w", idOrSlug, os.ErrNotExist)
@@ -291,15 +305,32 @@ func (s *Store) GetTx(ctx context.Context, tx *sql.Tx, id string) (*types.Artifa
 	return artifact, err
 }
 
+// GetIncludingDeleted retrieves an artifact by ID regardless of soft-delete state.
+func (s *Store) GetIncludingDeleted(ctx context.Context, id string) (*types.Artifact, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	artifact, err := s.scanArtifact(s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, type, title, current_version, materialized_version,
+		        design_system_id, design_system_version, created_by, created_at, updated_at, deleted_at
+		 FROM artifacts WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("store: artifact %q: %w", id, os.ErrNotExist)
+	}
+	return artifact, err
+}
+
 // ListFilter narrows List results. Zero values mean no constraint.
 type ListFilter struct {
-	ProjectID      string
-	Type           *types.ArtifactTypeID
-	DesignSystemID string
-	Query          string
-	IncludeDeleted bool
-	Limit          int
-	Offset         int
+	ProjectID       string
+	Type            *types.ArtifactTypeID
+	DesignSystemID  string
+	Query           string
+	IncludeDeleted  bool
+	Limit           int
+	Offset          int
+	CursorUpdatedAt string
+	CursorID        string
 }
 
 // List returns artifacts newest-updated first. With no filter it returns all live artifacts.
@@ -337,6 +368,10 @@ func (s *Store) List(filters ...ListFilter) ([]*types.Artifact, error) {
 		escaped = strings.ReplaceAll(escaped, "%", `\%`)
 		escaped = strings.ReplaceAll(escaped, "_", `\_`)
 		args = append(args, "%"+escaped+"%")
+	}
+	if filter.CursorUpdatedAt != "" && filter.CursorID != "" {
+		where = append(where, `(updated_at < ? OR (updated_at = ? AND id > ?))`)
+		args = append(args, filter.CursorUpdatedAt, filter.CursorUpdatedAt, filter.CursorID)
 	}
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
@@ -733,11 +768,12 @@ func scanProject(row rowScanner) (*types.Project, error) {
 	var p types.Project
 	var dsID sql.NullString
 	var createdAt, updatedAt string
-	if err := row.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &dsID, &p.CreatedBy, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &dsID, &p.ArtifactCount, &p.CreatedBy, &createdAt, &updatedAt); err != nil {
 		return nil, err
 	}
-	if dsID.Valid {
-		p.DesignSystemID = dsID.String
+	if dsID.Valid && dsID.String != "" {
+		v := dsID.String
+		p.DesignSystemID = &v
 	}
 	var err error
 	if p.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt); err != nil {

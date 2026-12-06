@@ -54,6 +54,15 @@ func (e *BlobMissingError) Error() string {
 	return fmt.Sprintf("blob missing: %s", e.SHA256)
 }
 
+// PathNotFoundError reports a delete targeting a path absent from the artifact manifest.
+type PathNotFoundError struct {
+	Path string
+}
+
+func (e *PathNotFoundError) Error() string {
+	return fmt.Sprintf("path not found: %s", e.Path)
+}
+
 // TooLargeError reports a blob, file-count, or total-bytes limit violation.
 type TooLargeError struct {
 	Reason string
@@ -102,16 +111,17 @@ type MetadataUpdate struct {
 
 // CommitRequest describes one atomic versioned mutation (or artifact creation).
 type CommitRequest struct {
-	ArtifactID   string
-	BaseVersion  *int
-	Kind         string
-	Message      string
-	Principal    Principal
-	Changes      []Change
-	ReplaceAll   bool
-	Create       *CreateSpec
-	Metadata     *MetadataUpdate
-	RestoredFrom *int
+	ArtifactID    string
+	BaseVersion   *int
+	Kind          string
+	Message       string
+	Principal     Principal
+	Changes       []Change
+	ReplaceAll    bool
+	StrictDeletes bool
+	Create        *CreateSpec
+	Metadata      *MetadataUpdate
+	RestoredFrom  *int
 }
 
 // VersionChanges lists paths added, modified, and deleted relative to the prior version.
@@ -132,7 +142,7 @@ type VersionMeta struct {
 	TokenName    string         `json:"tokenName"`
 	AgentLabel   string         `json:"agentLabel"`
 	MCPSessionID string         `json:"-"`
-	RestoredFrom *int           `json:"restoredFrom"`
+	RestoredFrom *int           `json:"restoredFrom,omitempty"`
 	FileCount    int            `json:"fileCount"`
 	TotalBytes   int64          `json:"totalBytes"`
 	CreatedAt    time.Time      `json:"createdAt"`
@@ -389,6 +399,11 @@ func (s *Service) commitLocked(ctx context.Context, req CommitRequest) (*CommitR
 			return nil, err
 		}
 		if ch.Delete {
+			if req.StrictDeletes {
+				if _, exists := headManifest[ch.Path]; !exists {
+					return nil, &PathNotFoundError{Path: ch.Path}
+				}
+			}
 			delete(nextManifest, ch.Path)
 			continue
 		}
@@ -744,24 +759,139 @@ func (s *Service) ReadFile(ctx context.Context, artifactID string, version int, 
 	return nil, FileMeta{}, fmt.Errorf("versioning: file %q not found in artifact %q: %w", relPath, artifactID, os.ErrNotExist)
 }
 
-// DeleteArtifact removes an artifact from SQLite and removes its materialized
-// work tree under the artifact's per-ID lock.
-func (s *Service) DeleteArtifact(ctx context.Context, artifactID string) error {
+// GetVersionMeta returns metadata for (artifactID, version) including its
+// file-level change summary relative to version-1. Passing version <= 0 selects HEAD.
+func (s *Service) GetVersionMeta(ctx context.Context, artifactID string, version int) (*VersionMeta, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	row, err := s.store.LoadVersionMeta(ctx, artifactID, version)
+	if err != nil {
+		return nil, err
+	}
+	currMap, err := s.loadManifestMap(ctx, artifactID, row.Number)
+	if err != nil {
+		return nil, err
+	}
+	prevMap := make(map[string]manifestEntry)
+	if row.Number > 1 {
+		prevMap, err = s.loadManifestMap(ctx, artifactID, row.Number-1)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return versionMetaFromRow(row, diffManifestMaps(prevMap, currMap)), nil
+}
+
+// ListVersions returns versions for artifactID newest-first with per-version
+// changes relative to number-1, plus nextBefore (the smallest version number on
+// the page when older versions exist, or nil on the final page).
+func (s *Service) ListVersions(ctx context.Context, artifactID string, limit, before int) ([]*VersionMeta, *int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.store.ListVersions(ctx, artifactID, limit+1, before)
+	if err != nil {
+		return nil, nil, err
+	}
+	var nextBefore *int
+	if len(rows) > limit {
+		rows = rows[:limit]
+		minNum := rows[len(rows)-1].Number
+		nextBefore = &minNum
+	}
+	if len(rows) == 0 {
+		return make([]*VersionMeta, 0), nil, nil
+	}
+
+	// Preload manifests for each version on the page and the preceding version of the oldest one.
+	manifests := make(map[int]map[string]manifestEntry, len(rows)+1)
+	for _, row := range rows {
+		m, err := s.loadManifestMap(ctx, artifactID, row.Number)
+		if err != nil {
+			return nil, nil, err
+		}
+		manifests[row.Number] = m
+	}
+	oldestNum := rows[len(rows)-1].Number
+	if oldestNum > 1 {
+		if _, loaded := manifests[oldestNum-1]; !loaded {
+			m, err := s.loadManifestMap(ctx, artifactID, oldestNum-1)
+			if err != nil {
+				return nil, nil, err
+			}
+			manifests[oldestNum-1] = m
+		}
+	}
+
+	out := make([]*VersionMeta, 0, len(rows))
+	for _, row := range rows {
+		curr := manifests[row.Number]
+		var prev map[string]manifestEntry
+		if row.Number > 1 {
+			prev = manifests[row.Number-1]
+			if prev == nil {
+				var err error
+				prev, err = s.loadManifestMap(ctx, artifactID, row.Number-1)
+				if err != nil {
+					return nil, nil, err
+				}
+				manifests[row.Number-1] = prev
+			}
+		} else {
+			prev = make(map[string]manifestEntry)
+		}
+		out = append(out, versionMetaFromRow(row, diffManifestMaps(prev, curr)))
+	}
+	return out, nextBefore, nil
+}
+
+func (s *Service) loadManifestMap(ctx context.Context, artifactID string, version int) (map[string]manifestEntry, error) {
+	rows, err := s.store.LoadVersionManifest(ctx, artifactID, version)
+	if err != nil {
+		return nil, err
+	}
+	m := make(map[string]manifestEntry, len(rows))
+	for _, row := range rows {
+		m[row.Path] = manifestEntry{
+			Path:       row.Path,
+			BlobSHA256: row.BlobSHA256,
+			Size:       row.Size,
+		}
+	}
+	return m, nil
+}
+
+// SoftDeleteArtifact marks a live artifact as soft-deleted under its per-ID lock.
+// Versions, blobs, and work-tree files are retained for restore or later GC.
+func (s *Service) SoftDeleteArtifact(ctx context.Context, artifactID string) (*types.Artifact, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	unlock := s.lockArtifact(artifactID)
 	defer unlock()
-	if _, err := s.store.GetContext(ctx, artifactID); err != nil {
-		return err
+	return s.store.SoftDeleteArtifact(ctx, artifactID)
+}
+
+// RestoreArtifact restores a soft-deleted artifact under its per-ID lock and
+// guarantees its HEAD work tree is materialized.
+func (s *Service) RestoreArtifact(ctx context.Context, artifactID string) (*types.Artifact, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if err := s.store.Delete(artifactID); err != nil {
-		return err
+	unlock := s.lockArtifact(artifactID)
+	artifact, err := s.store.RestoreArtifact(ctx, artifactID)
+	unlock()
+	if err != nil {
+		return nil, err
 	}
-	if err := os.RemoveAll(s.store.ArtifactWorkDir(artifactID)); err != nil {
-		return fmt.Errorf("versioning: remove work tree for %s: %w", artifactID, err)
+	if _, err := s.EnsureMaterialized(ctx, artifactID); err != nil {
+		return nil, err
 	}
-	return nil
+	return artifact, nil
 }
 
 func validateManifest(manifest map[string]manifestEntry, limits Limits) (int64, error) {

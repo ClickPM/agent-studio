@@ -26,7 +26,7 @@ func TestDaemonRemainingRESTContract(t *testing.T) {
 		t.Fatalf("file response: %#v", file)
 	}
 	files := a.request(http.MethodGet, "/api/artifacts/"+page.ID+"/files", nil, http.StatusOK)
-	if !containsString(files["files"].([]any), "notes/hello.txt") {
+	if !containsFilePath(files["files"].([]any), "notes/hello.txt") {
 		t.Fatalf("files response: %#v", files)
 	}
 	a.request(http.MethodPut, "/api/artifacts/"+page.ID+"/file?path=notes/hello.txt", map[string]any{}, http.StatusBadRequest)
@@ -57,11 +57,11 @@ func TestDaemonRemainingRESTContract(t *testing.T) {
 
 	ds := a.create("design-system", "REST Design System", "")
 	generated := a.request(http.MethodPost, "/api/artifacts/"+ds.ID+"/design-system/generate", map[string]any{}, http.StatusOK)
-	if generated["ok"] != true || len(generated["files"].([]any)) != 3 {
+	if generated["artifact"] == nil || generated["version"] == nil || generated["presented"] == nil {
 		t.Fatalf("generate response: %#v", generated)
 	}
 	installed := a.request(http.MethodPost, "/api/artifacts/"+page.ID+"/design-system/install", map[string]any{"designSystemId": ds.ID}, http.StatusOK)
-	if installed["artifact"].(map[string]any)["designSystemId"] != ds.ID {
+	if installed["artifact"].(map[string]any)["designSystemId"] != ds.ID || installed["version"] == nil {
 		t.Fatalf("install response: %#v", installed)
 	}
 
@@ -86,10 +86,12 @@ func TestDaemonRemainingRESTContract(t *testing.T) {
 	}
 }
 
-func containsString(values []any, want string) bool {
+func containsFilePath(values []any, want string) bool {
 	for _, value := range values {
-		if text, ok := value.(string); ok && strings.TrimSpace(text) == want {
-			return true
+		if m, ok := value.(map[string]any); ok {
+			if p, ok := m["path"].(string); ok && strings.TrimSpace(p) == want {
+				return true
+			}
 		}
 	}
 	return false
@@ -109,11 +111,12 @@ func TestDaemonCheckDiagnosticsUseRelativePaths(t *testing.T) {
 	if !ok || len(diags) == 0 {
 		t.Fatalf("expected non-empty diagnostics: %#v", checked)
 	}
+	workDir := a.workDir(design.ID)
 	for _, item := range diags {
 		diag := item.(map[string]any)
 		file, _ := diag["file"].(string)
-		if filepath.IsAbs(file) || strings.Contains(file, design.RootDir) {
-			t.Fatalf("diagnostic leaked absolute server path: %q (root=%q)", file, design.RootDir)
+		if filepath.IsAbs(file) || strings.Contains(file, workDir) {
+			t.Fatalf("diagnostic leaked absolute server path: %q (root=%q)", file, workDir)
 		}
 	}
 }

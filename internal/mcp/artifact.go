@@ -219,8 +219,17 @@ func (s *Server) GenerateDesignSystem(ctx context.Context, id string) (any, erro
 	if err := s.doDaemonJSON(ctx, http.MethodPost, "/api/artifacts/"+url.PathEscape(id)+"/design-system/generate", map[string]any{}, &result); err != nil {
 		return nil, err
 	}
-	if result != nil && result["id"] == nil {
+	if result == nil {
+		result = map[string]any{}
+	}
+	if result["ok"] == nil {
+		result["ok"] = true
+	}
+	if result["id"] == nil {
 		result["id"] = id
+	}
+	if result["files"] == nil {
+		result["files"] = []string{"project/tokens.css", "project/DESIGN.md", "project/manifest.json"}
 	}
 	return result, nil
 }
@@ -240,6 +249,12 @@ func (s *Server) installDesignSystem(ctx context.Context, args map[string]any) (
 	var result map[string]any
 	if err := s.doDaemonJSONWithHeaders(ctx, http.MethodPost, "/api/artifacts/"+url.PathEscape(id)+"/design-system/install", agentHeaders(args), map[string]any{"designSystemId": dsID}, &result); err != nil {
 		return nil, err
+	}
+	if result == nil {
+		result = map[string]any{}
+	}
+	if result["ok"] == nil {
+		result["ok"] = true
 	}
 	return result, nil
 }

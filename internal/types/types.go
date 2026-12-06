@@ -47,7 +47,8 @@ type Project struct {
 	Slug           string    `json:"slug"`
 	Name           string    `json:"name"`
 	Description    string    `json:"description"`
-	DesignSystemID string    `json:"designSystemId,omitempty"`
+	DesignSystemID *string   `json:"designSystemId"`
+	ArtifactCount  int       `json:"artifactCount"`
 	CreatedBy      string    `json:"createdBy"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
@@ -59,7 +60,7 @@ type Artifact struct {
 	ProjectID           string         `json:"projectId"`
 	Type                ArtifactTypeID `json:"type"`
 	Title               string         `json:"title"`
-	RootDir             string         `json:"rootDir"`
+	RootDir             string         `json:"-"`
 	CurrentVersion      int            `json:"currentVersion"`
 	MaterializedVersion int            `json:"-"`
 	DesignSystemID      string         `json:"designSystemId,omitempty"`
@@ -70,6 +71,19 @@ type Artifact struct {
 	CreatedAt           time.Time      `json:"createdAt"`
 	UpdatedAt           time.Time      `json:"updatedAt"`
 	DeletedAt           *time.Time     `json:"deletedAt,omitempty"`
+}
+
+// ActivityEntry records one audited project or artifact mutation.
+type ActivityEntry struct {
+	ID            int64     `json:"id"`
+	TS            time.Time `json:"ts"`
+	Actor         string    `json:"actor"`
+	TokenName     string    `json:"tokenName"`
+	AgentLabel    string    `json:"agentLabel"`
+	ProjectID     *string   `json:"projectId"`
+	ArtifactID    *string   `json:"artifactId"`
+	Action        string    `json:"action"`
+	VersionNumber *int      `json:"versionNumber"`
 }
 
 // Diagnostic represents a structured check/conformance finding.

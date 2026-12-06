@@ -18,6 +18,9 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// DefaultMaxRequestBytes is the default JSON request body ceiling (64 MiB, §5.3).
+const DefaultMaxRequestBytes int64 = 64 << 20
+
 type apiError struct {
 	Error   string `json:"error"`
 	Code    string `json:"code,omitempty"`
@@ -42,6 +45,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	var pathErr *versioning.UnsafePathError
 	var conflictErr *versioning.ConflictError
 	var blobErr *versioning.BlobMissingError
+	var pathNotFoundErr *versioning.PathNotFoundError
 	var tooLargeErr *versioning.TooLargeError
 	var invalidErr *versioning.InvalidRequestError
 	var maxBytesErr *http.MaxBytesError
@@ -51,9 +55,10 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeUnauthorized(w, err.Error())
 	case errors.Is(err, auth.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
-	case errors.Is(err, auth.ErrTokenConflict):
+	case errors.Is(err, auth.ErrTokenConflict), errors.Is(err, store.ErrProjectConflict):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, auth.ErrInvalidTokenName), errors.Is(err, auth.ErrInvalidRole), errors.Is(err, auth.ErrInvalidLoginCode):
+	case errors.Is(err, auth.ErrInvalidTokenName), errors.Is(err, auth.ErrInvalidRole), errors.Is(err, auth.ErrInvalidLoginCode),
+		errors.Is(err, store.ErrInvalidProjectSlug), errors.Is(err, blobstore.ErrHashMismatch), errors.Is(err, blobstore.ErrInvalidHash):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.As(err, &pathErr):
 		writeError(w, http.StatusBadRequest, "unsafe_path", err.Error())
@@ -61,6 +66,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeErrorWithDetails(w, http.StatusConflict, "version_conflict", err.Error(), map[string]any{"currentVersion": conflictErr.Current})
 	case errors.As(err, &blobErr):
 		writeError(w, http.StatusUnprocessableEntity, "blob_missing", err.Error())
+	case errors.As(err, &pathNotFoundErr):
+		writeError(w, http.StatusUnprocessableEntity, "path_not_found", err.Error())
 	case errors.As(err, &tooLargeErr), errors.Is(err, blobstore.ErrTooLarge), errors.As(err, &maxBytesErr):
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
 	case errors.As(err, &invalidErr), errors.Is(err, store.ErrInvalidDataPath), errors.Is(err, errInvalidRequest):
@@ -106,11 +113,19 @@ func requestLogger(next http.Handler) http.Handler {
 	})
 }
 
-func decodeJSON(r *http.Request, target any) error {
+func (s *Server) decodeJSON(r *http.Request, target any) error {
+	limit := s.maxRequestBytes
+	if limit <= 0 {
+		limit = DefaultMaxRequestBytes
+	}
+	return decodeJSONWithLimit(r, target, limit)
+}
+
+func decodeJSONWithLimit(r *http.Request, target any, limit int64) error {
 	if r.Body == nil {
 		return errInvalidRequest
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 64<<20))
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, limit))
 	if err := decoder.Decode(target); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
@@ -120,6 +135,10 @@ func decodeJSON(r *http.Request, target any) error {
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return err
+		}
 		if err == nil {
 			return fmt.Errorf("%w: body must contain one JSON value", errInvalidRequest)
 		}

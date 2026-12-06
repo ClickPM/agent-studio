@@ -218,6 +218,7 @@ echo "==> [6/6] Platform v2 slice acceptance scripts"
 ACCEPTANCE_SCRIPTS=(
   s1-versioning.sh
   s2-auth-isolation.sh
+  s3-publish-api.sh
 )
 for script in "${ACCEPTANCE_SCRIPTS[@]}"; do
   echo "--> scripts/acceptance/$script"

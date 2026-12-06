@@ -1,12 +1,18 @@
 import type {
+  ActivityRecord,
   ArtifactRecord,
   CommentAnchor,
   CommentRecord,
   DiagnosticRecord,
+  DSStatusRecord,
   EditorAPI,
   ExportResultRecord,
+  FileMetaRecord,
   FileUrlOptions,
+  PresentedRecord,
+  ProjectRecord,
   TypeSpecRecord,
+  VersionMetaRecord,
 } from '../editors/types';
 
 const API_BASE = '';
@@ -14,7 +20,27 @@ const API_BASE = '';
 export interface ArtifactDetail {
   artifact: ArtifactRecord;
   typeSpec: TypeSpecRecord;
-  files: string[];
+  version: VersionMetaRecord;
+  files: FileMetaRecord[];
+  designSystem: DSStatusRecord | null;
+}
+
+export interface PublishResult {
+  artifact: ArtifactRecord;
+  version: VersionMetaRecord;
+  unchanged: boolean;
+  viewUrl: string;
+  diagnostics?: CheckResult;
+  presented: PresentedRecord;
+}
+
+export interface FileContentResult {
+  path: string;
+  version: number;
+  sha256: string;
+  size: number;
+  encoding: 'utf8' | 'base64';
+  content: string;
 }
 
 export interface CheckResult {
@@ -152,14 +178,17 @@ export interface StudioClient {
   deleteSession: () => Promise<{ ok: boolean }>;
   listTypes: () => Promise<{ types: TypeSpecRecord[] }>;
   importClaudeType: (input: { srcPath: string; id: string; name?: string }) => Promise<{ type: TypeSpecRecord }>;
-  listArtifacts: (filters?: { type?: string; q?: string }) => Promise<{ artifacts: ArtifactRecord[] }>;
-  createArtifact: (input: { type: string; title: string; designSystemId?: string }) => Promise<{ artifact: ArtifactRecord }>;
+  listProjects: () => Promise<{ projects: ProjectRecord[] }>;
+  listActivity: (filters?: { project?: string; limit?: number }) => Promise<{ activity: ActivityRecord[] }>;
+  listArtifacts: (filters?: { project?: string; type?: string; q?: string; includeDeleted?: boolean; limit?: number; cursor?: string }) => Promise<{ artifacts: ArtifactRecord[]; nextCursor: string | null }>;
+  createArtifact: (input: { project?: string; type: string; title: string; designSystemId?: string }) => Promise<PublishResult>;
   getArtifact: (id: string) => Promise<ArtifactDetail>;
   getContentUrl: (id: string, version?: number) => Promise<ContentUrlResult>;
-  updateArtifact: (id: string, input: { title?: string; designSystemId?: string }) => Promise<{ artifact: ArtifactRecord; version?: number }>;
+  updateArtifact: (id: string, input: { title?: string; project?: string; designSystemId?: string }) => Promise<{ artifact: ArtifactRecord; version?: number }>;
   deleteArtifact: (id: string) => Promise<{ deleted: true }>;
-  listFiles: (id: string) => Promise<{ files: string[] }>;
-  readFile: (id: string, path: string) => Promise<{ path: string; content: string }>;
+  restoreArtifact: (id: string) => Promise<{ artifact: ArtifactRecord }>;
+  listFiles: (id: string, version?: number) => Promise<{ version: number; files: FileMetaRecord[] }>;
+  readFile: (id: string, path: string, version?: number) => Promise<FileContentResult>;
   writeFile: (id: string, path: string, content: string) => Promise<{ path: string; bytes: number; version?: number }>;
   patchDC: (
     id: string,
@@ -182,12 +211,12 @@ export interface StudioClient {
   evalSheets: (id: string, path?: string) => Promise<{ sheets: Record<string, string[][]> }>;
   importCSV: (id: string, csv: string, sheetName?: string) => Promise<{ ok?: boolean; sheet?: unknown; version?: number }>;
   listComments: (id: string, includeResolved?: boolean) => Promise<{ comments: CommentRecord[] }>;
-  addComment: (id: string, input: { author?: string; body: string; parentId?: string; anchor?: CommentAnchor }) => Promise<{ comment: CommentRecord }>;
-  replyToComment: (id: string, commentId: string, input: { author?: string; body: string; anchor?: CommentAnchor }) => Promise<{ comment: CommentRecord }>;
+  addComment: (id: string, input: { body: string; parentId?: string; anchor?: CommentAnchor }) => Promise<{ comment: CommentRecord }>;
+  replyToComment: (id: string, commentId: string, input: { body: string; anchor?: CommentAnchor }) => Promise<{ comment: CommentRecord }>;
   resolveComment: (id: string, commentId: string) => Promise<unknown>;
-  check: (id: string) => Promise<CheckResult>;
-  generateDesignSystem: (id: string) => Promise<{ ok: boolean; files: string[]; version?: number }>;
-  installDesignSystem: (id: string, designSystemId: string) => Promise<{ ok: boolean; artifact: ArtifactRecord; version?: number }>;
+  check: (id: string, version?: number) => Promise<CheckResult>;
+  generateDesignSystem: (id: string) => Promise<PublishResult>;
+  installDesignSystem: (id: string, designSystemId?: string) => Promise<PublishResult>;
   extractTaste: (id: string, url: string, applyToTokens?: boolean) => Promise<TasteResult>;
   exportArtifact: (id: string, format: string, options?: Record<string, unknown>) => Promise<ExportResultRecord>;
 }
@@ -204,14 +233,28 @@ export function createStudioClient(base = API_BASE): StudioClient {
     deleteSession: () => request(base, '/api/auth/session', { method: 'DELETE', skipUnauthorizedHandler: true }),
     listTypes: () => request(base, '/api/types'),
     importClaudeType: (input) => post('/api/types/import-claude', input),
-    listArtifacts: (filters = {}) => request(base, `/api/artifacts${query({ type: filters.type, q: filters.q })}`),
+    listProjects: () => request(base, '/api/projects'),
+    listActivity: (filters = {}) => request(base, `/api/activity${query({ project: filters.project, limit: filters.limit })}`),
+    listArtifacts: (filters = {}) =>
+      request(
+        base,
+        `/api/artifacts${query({
+          project: filters.project,
+          type: filters.type,
+          q: filters.q,
+          includeDeleted: filters.includeDeleted,
+          limit: filters.limit,
+          cursor: filters.cursor,
+        })}`,
+      ),
     createArtifact: (input) => post('/api/artifacts', input),
     getArtifact: (id) => request(base, artifactPath(id)),
     getContentUrl: (id, version) => request(base, artifactPath(id, `/content-url${query({ version })}`)),
     updateArtifact: (id, input) => request(base, artifactPath(id), { method: 'PATCH', body: JSON.stringify(input) }),
     deleteArtifact: (id) => request(base, artifactPath(id), { method: 'DELETE' }),
-    listFiles: (id) => request(base, artifactPath(id, '/files')),
-    readFile: (id, path) => request(base, artifactPath(id, `/file${query({ path })}`)),
+    restoreArtifact: (id) => post(artifactPath(id, '/restore'), {}),
+    listFiles: (id, version) => request(base, artifactPath(id, `/files${query({ version })}`)),
+    readFile: (id, path, version) => request(base, artifactPath(id, `/file${query({ path, version })}`)),
     writeFile: (id, path, content) =>
       request(base, artifactPath(id, `/file${query({ path })}`), { method: 'PUT', body: JSON.stringify({ content }) }),
     patchDC: (id, input) => request(base, artifactPath(id, '/dc/patch'), { method: 'POST', body: JSON.stringify(input) }),
@@ -235,9 +278,9 @@ export function createStudioClient(base = API_BASE): StudioClient {
     addComment: (id, input) => post(artifactPath(id, '/comments'), input),
     replyToComment: (id, commentId, input) => post(artifactPath(id, `/comments/${encodeURIComponent(commentId)}/reply`), input),
     resolveComment: (id, commentId) => post(artifactPath(id, `/comments/${encodeURIComponent(commentId)}/resolve`)),
-    check: (id) => post(artifactPath(id, '/check')),
-    generateDesignSystem: (id) => post(artifactPath(id, '/design-system/generate')),
-    installDesignSystem: (id, designSystemId) => post(artifactPath(id, '/design-system/install'), { designSystemId }),
+    check: (id, version) => post(artifactPath(id, `/check${query({ version })}`)),
+    generateDesignSystem: (id) => post(artifactPath(id, '/design-system/generate'), {}),
+    installDesignSystem: (id, designSystemId) => post(artifactPath(id, '/design-system/install'), designSystemId ? { designSystemId } : {}),
     extractTaste: (id, url, applyToTokens = false) => post(artifactPath(id, '/taste'), { url, applyToTokens }),
     exportArtifact: (id, format, options = {}) => post(artifactPath(id, '/export'), { format, ...options }),
   };
@@ -261,7 +304,7 @@ export function createEditorAPI(
       const result = await studioClient.writeFile(artifactId, path, content);
       notifyVersion(result);
     },
-    listFiles: async () => (await studioClient.listFiles(artifactId)).files,
+    listFiles: async () => (await studioClient.listFiles(artifactId)).files.map((file) => file.path),
     patchDC: async (input) => {
       const result = await studioClient.patchDC(artifactId, input);
       notifyVersion(result);
@@ -289,7 +332,7 @@ export function createEditorAPI(
     },
     exportArtifact: (format, opts) => studioClient.exportArtifact(artifactId, format, opts),
     fileUrl: (relPath, opts) => buildContentFileUrl(contentBaseUrl, relPath, opts),
-    addComment: async (body, anchor) => (await studioClient.addComment(artifactId, { body, anchor, author: 'You' })).comment,
+    addComment: async (body, anchor) => (await studioClient.addComment(artifactId, { body, anchor })).comment,
   };
 }
 

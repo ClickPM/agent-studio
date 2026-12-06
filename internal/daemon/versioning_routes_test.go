@@ -117,6 +117,13 @@ func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 	// Seed data file for PATCH and DELETE data.
 	a.request(http.MethodPut, "/api/artifacts/"+board.ID+"/data?path=db/cov/target.json", map[string]any{"value": map[string]any{"k": 1}}, http.StatusOK)
 
+	// Seed a soft-deleted artifact for POST /restore coverage.
+	restorable := a.create("page", "Coverage Restore", "")
+	a.request(http.MethodDelete, "/api/artifacts/"+restorable.ID, nil, http.StatusOK)
+
+	// Seed a separate artifact for publish/edit/rollback routes.
+	pubArt := a.create("page", "Coverage Publish", "")
+
 	type routeCase struct {
 		routeKey   string
 		artifactID string
@@ -130,6 +137,54 @@ func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 	}
 
 	cases := []routeCase{
+		{
+			routeKey:   "POST /api/artifacts/{id}/versions",
+			artifactID: pubArt.ID,
+			method:     http.MethodPost,
+			path:       "/api/artifacts/" + pubArt.ID + "/versions",
+			body:       map[string]any{"baseVersion": 1, "files": []any{map[string]any{"path": "index.html", "content": "<h1>v2</h1>"}}, "message": "pub"},
+			wantStatus: http.StatusCreated,
+			wantDelta:  1,
+			wantKind:   "publish",
+		},
+		{
+			routeKey:   "POST /api/artifacts/{id}/edits",
+			artifactID: pubArt.ID,
+			method:     http.MethodPost,
+			path:       "/api/artifacts/" + pubArt.ID + "/edits",
+			body:       map[string]any{"path": "index.html", "edits": []any{map[string]any{"oldString": "v2", "newString": "v3"}}},
+			wantStatus: http.StatusCreated,
+			wantDelta:  1,
+			wantKind:   "edit",
+		},
+		{
+			routeKey:   "POST /api/artifacts/{id}/rollback",
+			artifactID: pubArt.ID,
+			method:     http.MethodPost,
+			path:       "/api/artifacts/" + pubArt.ID + "/rollback",
+			body:       map[string]any{"toVersion": 1},
+			wantStatus: http.StatusCreated,
+			wantDelta:  1,
+			wantKind:   "rollback",
+		},
+		{
+			routeKey:   "POST /api/artifacts/{id}/restore",
+			artifactID: restorable.ID,
+			method:     http.MethodPost,
+			path:       "/api/artifacts/" + restorable.ID + "/restore",
+			body:       map[string]any{},
+			wantStatus: http.StatusOK,
+			wantDelta:  0,
+		},
+		{
+			routeKey:   "POST /api/artifacts/{id}/open",
+			artifactID: pubArt.ID,
+			method:     http.MethodPost,
+			path:       "/api/artifacts/" + pubArt.ID + "/open",
+			body:       map[string]any{},
+			wantStatus: http.StatusOK,
+			wantDelta:  0,
+		},
 		{
 			routeKey:   "PUT /api/artifacts/{id}/file",
 			artifactID: design.ID,
@@ -313,7 +368,7 @@ func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 		if !discovered[tc.routeKey] {
 			t.Fatalf("case table entry %q does not match any live router route", tc.routeKey)
 		}
-		beforeArt, err := srv.store.Get(tc.artifactID)
+		beforeArt, err := srv.store.GetIncludingDeleted(context.Background(), tc.artifactID)
 		if err != nil {
 			t.Fatalf("%s: load before artifact: %v", tc.routeKey, err)
 		}
@@ -335,7 +390,11 @@ func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 			if ver.Kind != tc.wantKind {
 				t.Fatalf("%s: version kind = %q, want %q", tc.routeKey, ver.Kind, tc.wantKind)
 			}
-			if resp["version"] != float64(afterArt.CurrentVersion) {
+			gotVer := resp["version"]
+			if verMap, ok := gotVer.(map[string]any); ok {
+				gotVer = verMap["number"]
+			}
+			if gotVer != float64(afterArt.CurrentVersion) {
 				t.Fatalf("%s: response version = %#v, want %d", tc.routeKey, resp["version"], afterArt.CurrentVersion)
 			}
 		}

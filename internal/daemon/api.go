@@ -10,9 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/conformance"
 	"github.com/agent-studio/studio/internal/dc"
 	"github.com/agent-studio/studio/internal/exporters"
 	"github.com/agent-studio/studio/internal/registry"
@@ -53,7 +53,7 @@ func (s *Server) importClaudeType(w http.ResponseWriter, r *http.Request) {
 		ID      string `json:"id"`
 		Name    string `json:"name"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -78,12 +78,17 @@ func (s *Server) importClaudeType(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
-	filter := store.ListFilter{Query: strings.TrimSpace(r.URL.Query().Get("q"))}
-	if value := strings.TrimSpace(r.URL.Query().Get("type")); value != "" {
+	q := r.URL.Query()
+	inc := strings.ToLower(strings.TrimSpace(q.Get("includeDeleted")))
+	filter := store.ListFilter{
+		Query:          strings.TrimSpace(q.Get("q")),
+		IncludeDeleted: inc == "true" || inc == "1",
+	}
+	if value := strings.TrimSpace(q.Get("type")); value != "" {
 		typeID := types.ArtifactTypeID(value)
 		filter.Type = &typeID
 	}
-	if projectRef := strings.TrimSpace(r.URL.Query().Get("project")); projectRef != "" {
+	if projectRef := strings.TrimSpace(q.Get("project")); projectRef != "" {
 		proj, err := s.store.GetProject(r.Context(), projectRef)
 		if err != nil {
 			writeServiceError(w, err)
@@ -91,15 +96,47 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.ProjectID = proj.ID
 	}
+	limit := 100
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed < 1 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "limit must be a positive integer")
+			return
+		}
+		if parsed > 200 {
+			parsed = 200
+		}
+		limit = parsed
+	}
+	if rawCursor := strings.TrimSpace(q.Get("cursor")); rawCursor != "" {
+		cursor, err := decodeArtifactCursor(rawCursor)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		filter.CursorUpdatedAt = cursor.UpdatedAt
+		filter.CursorID = cursor.ID
+	}
+	filter.Limit = limit + 1
+
 	artifacts, err := s.store.List(filter)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
+	var nextCursor *string
+	if len(artifacts) > limit {
+		artifacts = artifacts[:limit]
+		encoded := encodeArtifactCursor(artifacts[len(artifacts)-1])
+		nextCursor = &encoded
+	}
 	if artifacts == nil {
 		artifacts = make([]*types.Artifact, 0)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"artifacts": artifacts})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"artifacts":  artifacts,
+		"nextCursor": nextCursor,
+	})
 }
 
 func (s *Server) createArtifact(w http.ResponseWriter, r *http.Request) {
@@ -107,11 +144,16 @@ func (s *Server) createArtifact(w http.ResponseWriter, r *http.Request) {
 		Project        string               `json:"project"`
 		Type           types.ArtifactTypeID `json:"type"`
 		Title          string               `json:"title"`
+		Files          []fileInput          `json:"files"`
+		ReplaceAll     bool                 `json:"replaceAll"`
 		DesignSystemID string               `json:"designSystemId"`
+		Message        string               `json:"message"`
+		Check          *bool                `json:"check"`
+		PreferEmbedded bool                 `json:"preferEmbedded"`
 		SessionID      string               `json:"sessionId"`
 		AgentName      string               `json:"agentName"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -128,94 +170,155 @@ func (s *Server) createArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unknown_type", fmt.Sprintf("unknown artifact type %q", body.Type))
 		return
 	}
+	fileChanges, err := parseFileInputs(body.Files)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	title := strings.TrimSpace(body.Title)
 	if title == "" {
 		title = "Untitled " + spec.Name
 	}
 
+	projectRef := strings.TrimSpace(body.Project)
+	if projectRef == "" {
+		projectRef = store.DefaultProjectSlug
+	}
+	proj, err := s.store.GetProject(r.Context(), projectRef)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+
 	var dsChanges []store.FileChange
 	var meta *versioning.MetadataUpdate
-	if body.DesignSystemID != "" {
-		ds, err := s.store.Get(body.DesignSystemID)
+	var extraDiags []types.Diagnostic
+
+	dsID := strings.TrimSpace(body.DesignSystemID)
+	fromProjectDefault := false
+	if dsID == "" && !body.ReplaceAll && spec.SupportsDS && proj.DesignSystemID != nil && *proj.DesignSystemID != "" {
+		dsID = *proj.DesignSystemID
+		fromProjectDefault = true
+	}
+	if dsID != "" {
+		ds, err := s.store.GetContext(r.Context(), dsID)
+		if err != nil {
+			if !fromProjectDefault {
+				writeServiceError(w, err)
+				return
+			}
+		} else if ds.Type != types.TypeDesignSystem {
+			if !fromProjectDefault {
+				writeError(w, http.StatusBadRequest, "invalid_design_system", "designSystemId must reference a design-system artifact")
+				return
+			}
+		} else {
+			dsVer := ds.CurrentVersion
+			cssBytes, _, cssErr := s.versioning.ReadFile(r.Context(), ds.ID, dsVer, "project/tokens.css")
+			manifestBytes, _, manErr := s.versioning.ReadFile(r.Context(), ds.ID, dsVer, "project/manifest.json")
+			if cssErr != nil || manErr != nil {
+				if fromProjectDefault && (errors.Is(cssErr, os.ErrNotExist) || errors.Is(manErr, os.ErrNotExist)) {
+					extraDiags = append(extraDiags, types.Diagnostic{
+						Code:     "ds.not_generated",
+						Severity: "warning",
+						File:     "project/tokens.css",
+						Message:  fmt.Sprintf("project default design system %s has not generated tokens.css yet", ds.ID),
+					})
+				} else {
+					if cssErr != nil {
+						writeServiceError(w, fmt.Errorf("read generated tokens.css from design system %s: %w", ds.ID, cssErr))
+					} else {
+						writeServiceError(w, fmt.Errorf("read generated manifest.json from design system %s: %w", ds.ID, manErr))
+					}
+					return
+				}
+			} else {
+				dsChanges, err = store.ComputeInstallDesignSystemFiles(cssBytes, manifestBytes)
+				if err != nil {
+					writeError(w, http.StatusBadRequest, "invalid_design_system", err.Error())
+					return
+				}
+				dsIDCopy := ds.ID
+				meta = &versioning.MetadataUpdate{
+					DesignSystemID:      &dsIDCopy,
+					DesignSystemVersion: &dsVer,
+				}
+			}
+		}
+	}
+
+	merged := make(map[string]versioning.Change, len(fileChanges)+len(dsChanges)+8)
+	if !body.ReplaceAll {
+		// Scaffold into an isolated temp dir, then collect every file as Changes so
+		// only the versioning materializer ever writes inside <home>/artifacts/<id>/.
+		scaffoldDir, err := os.MkdirTemp("", "studio-scaffold-*")
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
-		if ds.Type != types.TypeDesignSystem {
-			writeError(w, http.StatusBadRequest, "invalid_design_system", "designSystemId must reference a design-system artifact")
+		defer func() { _ = os.RemoveAll(scaffoldDir) }()
+
+		if err := s.registry.Scaffold(body.Type, scaffoldDir, title); err != nil {
+			writeError(w, http.StatusInternalServerError, "scaffold_failed", err.Error())
 			return
 		}
-		dsVer := ds.CurrentVersion
-		cssBytes, _, err := s.versioning.ReadFile(r.Context(), ds.ID, dsVer, "project/tokens.css")
+		scaffoldFiles, err := collectDirectoryChanges(scaffoldDir)
 		if err != nil {
-			writeServiceError(w, fmt.Errorf("read generated tokens.css from design system %s: %w", ds.ID, err))
+			writeServiceError(w, err)
 			return
 		}
-		manifestBytes, _, err := s.versioning.ReadFile(r.Context(), ds.ID, dsVer, "project/manifest.json")
-		if err != nil {
-			writeServiceError(w, fmt.Errorf("read generated manifest.json from design system %s: %w", ds.ID, err))
-			return
+		for _, ch := range scaffoldFiles {
+			merged[ch.Path] = ch
 		}
-		dsChanges, err = store.ComputeInstallDesignSystemFiles(cssBytes, manifestBytes)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_design_system", err.Error())
-			return
+		for _, fc := range dsChanges {
+			merged[fc.Path] = versioning.Change{Path: fc.Path, Content: fc.Content}
 		}
-		dsIDCopy := ds.ID
-		meta = &versioning.MetadataUpdate{
-			DesignSystemID:      &dsIDCopy,
-			DesignSystemVersion: &dsVer,
+	} else {
+		for _, fc := range dsChanges {
+			merged[fc.Path] = versioning.Change{Path: fc.Path, Content: fc.Content}
 		}
 	}
 
-	// Scaffold into an isolated temp dir, then collect every file as Changes so
-	// only the versioning materializer ever writes inside <home>/artifacts/<id>/.
-	scaffoldDir, err := os.MkdirTemp("", "studio-scaffold-*")
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	defer func() { _ = os.RemoveAll(scaffoldDir) }()
-
-	if err := s.registry.Scaffold(body.Type, scaffoldDir, title); err != nil {
-		writeError(w, http.StatusInternalServerError, "scaffold_failed", err.Error())
-		return
-	}
-	scaffoldFiles, err := collectDirectoryChanges(scaffoldDir)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-
-	merged := make(map[string]versioning.Change, len(scaffoldFiles)+len(dsChanges)+3)
-	for _, ch := range scaffoldFiles {
+	callerPaths := make(map[string]bool, len(fileChanges))
+	for _, ch := range fileChanges {
 		merged[ch.Path] = ch
+		callerPaths[ch.Path] = true
 	}
-	if body.Type == types.TypeDesignSystem {
+
+	if body.Type == types.TypeDesignSystem && !body.ReplaceAll {
 		tokensCh, hasTokens := merged["project/tokens.json"]
 		if !hasTokens {
 			writeError(w, http.StatusInternalServerError, "scaffold_failed", "design-system scaffold did not emit project/tokens.json")
 			return
 		}
-		generated, err := store.ComputeDesignSystemFiles(tokensCh.Content)
+		tokensBytes := tokensCh.Content
+		if tokensCh.BlobSHA256 != "" {
+			var err error
+			tokensBytes, err = s.blobs.ReadBytes(tokensCh.BlobSHA256)
+			if err != nil {
+				writeServiceError(w, &versioning.BlobMissingError{SHA256: tokensCh.BlobSHA256})
+				return
+			}
+		}
+		generated, err := store.ComputeDesignSystemFiles(tokensBytes)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 		for _, fc := range generated {
-			merged[fc.Path] = versioning.Change{Path: fc.Path, Content: fc.Content}
+			if !callerPaths[fc.Path] {
+				merged[fc.Path] = versioning.Change{Path: fc.Path, Content: fc.Content}
+			}
 		}
-	}
-	for _, fc := range dsChanges {
-		merged[fc.Path] = versioning.Change{Path: fc.Path, Content: fc.Content}
 	}
 
 	changes := sortedChanges(merged)
 	res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
 		Kind:      "create",
+		Message:   body.Message,
 		Principal: versioningPrincipal(r, body.SessionID),
 		Create: &versioning.CreateSpec{
-			ProjectID: body.Project,
+			ProjectID: proj.ID,
 			Type:      body.Type,
 			Title:     title,
 		},
@@ -226,8 +329,14 @@ func (s *Server) createArtifact(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
+	runCheck := body.Check == nil || *body.Check
+	pub, err := s.buildPublishResult(r.Context(), r, res, runCheck, body.PreferEmbedded, extraDiags...)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	s.emit("artifact.created", res.Artifact.ID, res.Artifact)
-	writeJSON(w, http.StatusCreated, map[string]any{"artifact": res.Artifact})
+	writeJSON(w, http.StatusCreated, pub)
 }
 
 func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
@@ -241,16 +350,29 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "unknown_type", "artifact type is not registered")
 		return
 	}
-	manifest, err := s.versioning.Manifest(r.Context(), artifact.ID, 0)
+	verMeta, err := s.versioning.GetVersionMeta(r.Context(), artifact.ID, artifact.CurrentVersion)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	files := make([]string, 0, len(manifest))
-	for _, f := range manifest {
-		files = append(files, f.Path)
+	manifest, err := s.versioning.Manifest(r.Context(), artifact.ID, artifact.CurrentVersion)
+	if err != nil {
+		writeServiceError(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"artifact": artifact, "typeSpec": spec, "files": files})
+	dsStatus, err := s.computeDSStatus(r.Context(), artifact)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("ETag", fmt.Sprintf("\"v%d\"", artifact.CurrentVersion))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"artifact":     artifact,
+		"typeSpec":     spec,
+		"version":      verMeta,
+		"files":        manifest,
+		"designSystem": dsStatus,
+	})
 }
 
 func (s *Server) updateArtifact(w http.ResponseWriter, r *http.Request) {
@@ -261,9 +383,10 @@ func (s *Server) updateArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Title          *string `json:"title"`
+		Project        *string `json:"project"`
 		DesignSystemID *string `json:"designSystemId"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -271,9 +394,18 @@ func (s *Server) updateArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "title cannot be empty")
 		return
 	}
+	var projectID *string
+	if body.Project != nil {
+		proj, err := s.store.GetProject(r.Context(), strings.TrimSpace(*body.Project))
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		projectID = &proj.ID
+	}
 	if body.DesignSystemID != nil && *body.DesignSystemID != "" {
-		if body.Title != nil {
-			if _, err := s.store.UpdateMetadata(artifact.ID, body.Title, nil, false); err != nil {
+		if body.Title != nil || projectID != nil {
+			if _, err := s.store.UpdateMetadata(artifact.ID, body.Title, projectID, false); err != nil {
 				writeServiceError(w, err)
 				return
 			}
@@ -292,11 +424,20 @@ func (s *Server) updateArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearDS := body.DesignSystemID != nil && *body.DesignSystemID == ""
-	updated, err := s.store.UpdateMetadata(artifact.ID, body.Title, nil, clearDS)
+	updated, err := s.store.UpdateMetadata(artifact.ID, body.Title, projectID, clearDS)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
+	principal := versioningPrincipal(r, "")
+	_ = s.store.RecordActivity(r.Context(), store.ActivityInput{
+		Actor:      principal.Actor,
+		TokenName:  principal.TokenName,
+		AgentLabel: principal.AgentLabel,
+		ProjectID:  updated.ProjectID,
+		ArtifactID: updated.ID,
+		Action:     "artifact.update",
+	})
 	s.emit("artifact.updated", updated.ID, updated)
 	writeJSON(w, http.StatusOK, map[string]any{"artifact": updated})
 }
@@ -307,10 +448,20 @@ func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "artifact id is required")
 		return
 	}
-	if err := s.versioning.DeleteArtifact(r.Context(), id); err != nil {
+	deletedArt, err := s.versioning.SoftDeleteArtifact(r.Context(), id)
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
+	principal := versioningPrincipal(r, "")
+	_ = s.store.RecordActivity(r.Context(), store.ActivityInput{
+		Actor:      principal.Actor,
+		TokenName:  principal.TokenName,
+		AgentLabel: principal.AgentLabel,
+		ProjectID:  deletedArt.ProjectID,
+		ArtifactID: id,
+		Action:     "artifact.delete",
+	})
 	s.emit("artifact.deleted", id, map[string]any{"id": id})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
@@ -331,7 +482,7 @@ func (s *Server) patchDC(w http.ResponseWriter, r *http.Request) {
 		NewText     string         `json:"newText"`
 		Props       map[string]any `json:"props"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -450,7 +601,7 @@ func (s *Server) setData(w http.ResponseWriter, r *http.Request) {
 		Value       json.RawMessage `json:"value"`
 		BaseVersion *int            `json:"baseVersion"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -493,7 +644,7 @@ func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
 		Patch       map[string]any `json:"patch"`
 		BaseVersion *int           `json:"baseVersion"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -580,7 +731,7 @@ func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
 		Operations  *[]store.DataOperation `json:"operations"`
 		BaseVersion *int                   `json:"baseVersion"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -642,7 +793,7 @@ func (s *Server) evalSheet(w http.ResponseWriter, r *http.Request) {
 		Path string `json:"path"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
-		if err := decodeJSON(r, &body); err != nil {
+		if err := s.decodeJSON(r, &body); err != nil {
 			writeServiceError(w, err)
 			return
 		}
@@ -691,7 +842,7 @@ func (s *Server) importCSV(w http.ResponseWriter, r *http.Request) {
 		CSV       string `json:"csv"`
 		SheetName string `json:"sheetName"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -762,19 +913,16 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Author   string               `json:"author"`
 		Body     string               `json:"body"`
 		ParentID string               `json:"parentId"`
 		Anchor   *types.CommentAnchor `json:"anchor"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
 	principal := versioningPrincipal(r, "")
-	if body.Author == "" {
-		body.Author = defaultCommentAuthor(principal)
-	}
+	author := defaultCommentAuthor(principal)
 	var comment *types.Comment
 	if body.ParentID != "" {
 		parent, err := s.store.GetComment(body.ParentID)
@@ -786,7 +934,7 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_parent", "parent comment belongs to another artifact")
 			return
 		}
-		comment, err = s.store.ReplyComment(body.ParentID, body.Author, body.Body, body.Anchor, principal.Actor, principal.TokenName)
+		comment, err = s.store.ReplyComment(body.ParentID, author, body.Body, body.Anchor, principal.Actor, principal.TokenName)
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -797,7 +945,7 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 			VersionNumber: artifact.CurrentVersion,
 			Actor:         principal.Actor,
 			TokenName:     principal.TokenName,
-			Author:        body.Author,
+			Author:        author,
 			Body:          body.Body,
 			Anchor:        body.Anchor,
 		})
@@ -826,19 +974,16 @@ func (s *Server) replyComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Author string               `json:"author"`
 		Body   string               `json:"body"`
 		Anchor *types.CommentAnchor `json:"anchor"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
 	principal := versioningPrincipal(r, "")
-	if body.Author == "" {
-		body.Author = defaultCommentAuthor(principal)
-	}
-	comment, err := s.store.ReplyComment(parent.ID, body.Author, body.Body, body.Anchor, principal.Actor, principal.TokenName)
+	author := defaultCommentAuthor(principal)
+	comment, err := s.store.ReplyComment(parent.ID, author, body.Body, body.Anchor, principal.Actor, principal.TokenName)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -881,32 +1026,17 @@ func (s *Server) checkArtifact(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	workDir, err := s.versioning.EnsureMaterialized(r.Context(), artifact.ID)
+	version, err := parseOptionalVersionQuery(r, 0)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	diagnostics, err := conformance.CheckArtifact(workDir, artifact.Type)
+	result, err := s.runConformanceCheck(r.Context(), artifact.ID, artifact.Type, version)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	if diagnostics == nil {
-		diagnostics = make([]types.Diagnostic, 0)
-	}
-	errorCount, warningCount := 0, 0
-	for _, diagnostic := range diagnostics {
-		switch diagnostic.Severity {
-		case "error":
-			errorCount++
-		case "warning":
-			warningCount++
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"diagnostics": diagnostics, "errorCount": errorCount,
-		"warningCount": warningCount, "passed": errorCount == 0,
-	})
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) generateDesignSystem(w http.ResponseWriter, r *http.Request) {
@@ -918,6 +1048,16 @@ func (s *Server) generateDesignSystem(w http.ResponseWriter, r *http.Request) {
 	if artifact.Type != types.TypeDesignSystem {
 		writeError(w, http.StatusBadRequest, "invalid_artifact_type", "artifact is not a design-system")
 		return
+	}
+	var body struct {
+		Check          *bool `json:"check"`
+		PreferEmbedded bool  `json:"preferEmbedded"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := s.decodeJSON(r, &body); err != nil {
+			writeServiceError(w, err)
+			return
+		}
 	}
 	principal := versioningPrincipal(r, "")
 	res, err := s.retryCommit(r.Context(), artifact.ID, nil, func(head int) (*versioning.CommitRequest, error) {
@@ -946,11 +1086,13 @@ func (s *Server) generateDesignSystem(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"files":   []string{"project/tokens.css", "project/DESIGN.md", "project/manifest.json"},
-		"version": res.Version.Number,
-	})
+	runCheck := body.Check == nil || *body.Check
+	pub, err := s.buildPublishResult(r.Context(), r, res, runCheck, body.PreferEmbedded)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pub)
 }
 
 func (s *Server) installDesignSystem(w http.ResponseWriter, r *http.Request) {
@@ -962,16 +1104,34 @@ func (s *Server) installDesignSystem(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		DesignSystemID string `json:"designSystemId"`
 		BaseVersion    *int   `json:"baseVersion"`
+		Check          *bool  `json:"check"`
+		PreferEmbedded bool   `json:"preferEmbedded"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeServiceError(w, err)
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := s.decodeJSON(r, &body); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+	}
+	base, status, code, msg := resolveBaseVersion(r, body.BaseVersion, false)
+	if status != 0 {
+		writeError(w, status, code, msg)
 		return
 	}
-	if body.DesignSystemID == "" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "designSystemId is required")
-		return
+	dsID := strings.TrimSpace(body.DesignSystemID)
+	if dsID == "" {
+		proj, err := s.store.GetProject(r.Context(), artifact.ProjectID)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		if proj.DesignSystemID == nil || *proj.DesignSystemID == "" {
+			writeError(w, http.StatusBadRequest, "invalid_request", "designSystemId is required when project has no default design system")
+			return
+		}
+		dsID = *proj.DesignSystemID
 	}
-	res, status, code, msg, err := s.commitInstallDesignSystem(r.Context(), r, artifact.ID, body.DesignSystemID, body.BaseVersion)
+	res, status, code, msg, err := s.commitInstallDesignSystem(r.Context(), r, artifact.ID, dsID, base)
 	if err != nil {
 		if status > 0 {
 			writeError(w, status, code, msg)
@@ -980,12 +1140,14 @@ func (s *Server) installDesignSystem(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	runCheck := body.Check == nil || *body.Check
+	pub, err := s.buildPublishResult(r.Context(), r, res, runCheck, body.PreferEmbedded)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	s.emit("artifact.updated", res.Artifact.ID, res.Artifact)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"artifact": res.Artifact,
-		"version":  res.Version.Number,
-	})
+	writeJSON(w, http.StatusOK, pub)
 }
 
 func (s *Server) commitInstallDesignSystem(ctx context.Context, r *http.Request, targetID, dsID string, baseVersion *int) (*versioning.CommitResult, int, string, string, error) {
@@ -1042,15 +1204,13 @@ func (s *Server) retryCommit(ctx context.Context, artifactID string, callerBase 
 		attempts = 1
 	}
 	for attempt := 0; attempt < attempts; attempt++ {
-		var head int
-		if callerBase != nil {
-			head = *callerBase
-		} else {
-			art, err := s.store.GetContext(ctx, artifactID)
-			if err != nil {
-				return nil, err
-			}
-			head = art.CurrentVersion
+		art, err := s.store.GetContext(ctx, artifactID)
+		if err != nil {
+			return nil, err
+		}
+		head := art.CurrentVersion
+		if callerBase != nil && *callerBase != head {
+			return nil, &versioning.ConflictError{Current: head, Base: *callerBase}
 		}
 		req, err := build(head)
 		if err != nil {

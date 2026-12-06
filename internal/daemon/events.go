@@ -43,6 +43,12 @@ func (h *eventHub) Remove(client *eventClient) {
 	h.mu.Unlock()
 }
 
+func (h *eventHub) ClientCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.clients)
+}
+
 func (h *eventHub) Broadcast(event types.Event) {
 	payload, err := marshalEvent(event)
 	if err != nil {

@@ -323,7 +323,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   addComment: async (body, anchor) => {
     const id = get().activeArtifactId;
     if (!id) throw new Error('No active artifact');
-    const result = await studioClient.addComment(id, { body, anchor, author: 'You' });
+    const result = await studioClient.addComment(id, { body, anchor });
     set((state) => ({ comments: [...state.comments, result.comment] }));
     return result.comment;
   },
@@ -331,7 +331,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   replyToComment: async (commentId, body) => {
     const id = get().activeArtifactId;
     if (!id) throw new Error('No active artifact');
-    const result = await studioClient.replyToComment(id, commentId, { body, author: 'You' });
+    const result = await studioClient.replyToComment(id, commentId, { body });
     set((state) => ({ comments: [...state.comments, result.comment] }));
     return result.comment;
   },

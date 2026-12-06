@@ -1,12 +1,23 @@
 export const ARTIFACT_IFRAME_SANDBOX =
   'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
 
+export interface ProjectRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  designSystemId: string | null;
+  artifactCount: number;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ArtifactRecord {
   id: string;
   projectId?: string;
   type: string;
   title: string;
-  rootDir: string;
   currentVersion?: number;
   designSystemId?: string;
   designSystemVersion?: number;
@@ -15,6 +26,61 @@ export interface ArtifactRecord {
   agentName?: string;
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string;
+}
+
+export interface FileMetaRecord {
+  path: string;
+  size: number;
+  sha256: string;
+  contentType: string;
+}
+
+export interface VersionChangesRecord {
+  added: string[];
+  modified: string[];
+  deleted: string[];
+}
+
+export interface VersionMetaRecord {
+  number: number;
+  kind: string;
+  message: string;
+  actor: string;
+  tokenName: string;
+  agentLabel: string;
+  createdAt: string;
+  restoredFrom?: number;
+  fileCount: number;
+  totalBytes: number;
+  changes: VersionChangesRecord;
+}
+
+export interface DSStatusRecord {
+  designSystemId: string;
+  installedVersion: number;
+  latestVersion: number;
+  outdated: boolean;
+}
+
+export interface PresentedRecord {
+  mode: 'navigated' | 'opened_browser' | 'already_visible' | 'none';
+  clientCount: number;
+  viewUrl: string;
+  loginUrl?: string;
+  hint?: string;
+}
+
+export interface ActivityRecord {
+  id: number;
+  ts: string;
+  actor: string;
+  tokenName: string;
+  agentLabel: string;
+  projectId: string | null;
+  artifactId: string | null;
+  action: string;
+  versionNumber: number | null;
 }
 
 export interface TypeSpecRecord {
@@ -47,7 +113,10 @@ export interface CommentAnchor {
 export interface CommentRecord {
   id: string;
   artifactId: string;
+  versionNumber?: number;
   parentId?: string;
+  actor?: string;
+  tokenName?: string;
   author: string;
   body: string;
   status: 'open' | 'resolved';

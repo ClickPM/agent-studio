@@ -53,6 +53,27 @@ func (s *Service) EnsureMaterialized(ctx context.Context, artifactID string) (st
 	return workDir, nil
 }
 
+// MaterializeVersionToDir materializes a specific immutable version manifest
+// into targetDir (typically a temporary directory for historical checks).
+func (s *Service) MaterializeVersionToDir(ctx context.Context, artifactID string, version int, targetDir string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := s.store.LoadVersionManifest(ctx, artifactID, version)
+	if err != nil {
+		return err
+	}
+	manifest := make(map[string]manifestEntry, len(rows))
+	for _, row := range rows {
+		manifest[row.Path] = manifestEntry{
+			Path:       row.Path,
+			BlobSHA256: row.BlobSHA256,
+			Size:       row.Size,
+		}
+	}
+	return s.materializeFullRebuild(targetDir, manifest)
+}
+
 // RepairAll checks every live artifact on startup and rebuilds any work tree
 // whose materialized_version differs from current_version or is missing on disk.
 func (s *Service) RepairAll(ctx context.Context) error {

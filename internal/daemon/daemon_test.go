@@ -120,6 +120,10 @@ func (a *testAPI) getContentBytes(artifactID, relPath string, status int) []byte
 	return data
 }
 
+func (a *testAPI) workDir(id string) string {
+	return filepath.Join(a.server.HomeDir(), "artifacts", id)
+}
+
 func (a *testAPI) create(typeID, title, ds string) *types.Artifact {
 	a.t.Helper()
 	body := map[string]any{"type": typeID, "title": title, "sessionId": "test-session", "agentName": "integration-test"}
@@ -178,7 +182,7 @@ func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 	designSystem := a.create("design-system", "Integration Design System", "")
 	waitForEvent(t, conn, "artifact.created", designSystem.ID)
 	for _, relative := range []string{"project/tokens.css", "project/DESIGN.md", "project/manifest.json"} {
-		if _, err := os.Stat(filepath.Join(designSystem.RootDir, filepath.FromSlash(relative))); err != nil {
+		if _, err := os.Stat(filepath.Join(a.workDir(designSystem.ID), filepath.FromSlash(relative))); err != nil {
 			t.Fatalf("generated design-system file %s: %v", relative, err)
 		}
 	}
@@ -189,7 +193,7 @@ func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 	if design.DesignSystemID != designSystem.ID {
 		t.Fatalf("design system was not installed: %+v", design)
 	}
-	original := readTestFile(t, filepath.Join(design.RootDir, "project", "home.dc.html"))
+	original := readTestFile(t, filepath.Join(a.workDir(design.ID), "project", "home.dc.html"))
 	served := a.getContentBytes(design.ID, "project/home.dc.html", http.StatusOK)
 	if !bytes.Equal(served, original) {
 		t.Fatal("static .dc.html bytes differ from disk")
@@ -356,7 +360,7 @@ func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 
 	motion := a.create("motion", "Integration Motion", "")
 	for _, relative := range []string{"db/film/meta.json", "project/scenes/scene-01.html"} {
-		if _, err := os.Stat(filepath.Join(motion.RootDir, filepath.FromSlash(relative))); err != nil {
+		if _, err := os.Stat(filepath.Join(a.workDir(motion.ID), filepath.FromSlash(relative))); err != nil {
 			t.Fatalf("motion file %s: %v", relative, err)
 		}
 	}
@@ -366,7 +370,7 @@ func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 
 	page := a.create("page", "Integration Page", "")
 	assertPassed(t, a.check(page.ID))
-	if _, err := os.Stat(filepath.Join(page.RootDir, ".artifact.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(a.workDir(page.ID), ".artifact.json")); err != nil {
 		t.Fatal(err)
 	}
 	assertExportFile(t, a.export(page.ID, "html"), "html")
@@ -375,16 +379,14 @@ func TestDaemonAllArtifactTypesEndToEnd(t *testing.T) {
 	if deleted["deleted"] != true {
 		t.Fatalf("delete response: %#v", deleted)
 	}
-	if _, err := os.Stat(page.RootDir); !os.IsNotExist(err) {
-		t.Fatalf("artifact directory still exists: %v", err)
-	}
+	a.request(http.MethodGet, "/api/artifacts/"+page.ID, nil, http.StatusNotFound)
 }
 
 func TestDaemonFileConfinementSupportFallbackAndUI(t *testing.T) {
 	a := newTestAPI(t)
 	design := a.create("design", "Confinement", "")
-	originalSupport := readTestFile(t, filepath.Join(design.RootDir, "project", "support.js"))
-	if err := os.Remove(filepath.Join(design.RootDir, "project", "support.js")); err != nil {
+	originalSupport := readTestFile(t, filepath.Join(a.workDir(design.ID), "project", "support.js"))
+	if err := os.Remove(filepath.Join(a.workDir(design.ID), "project", "support.js")); err != nil {
 		t.Fatal(err)
 	}
 	fallback := a.getContentBytes(design.ID, "project/support.js", http.StatusOK)
@@ -414,7 +416,7 @@ func TestDaemonFileConfinementSupportFallbackAndUI(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(design.RootDir, "project", "escape.txt")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(a.workDir(design.ID), "project", "escape.txt")); err != nil {
 		t.Fatal(err)
 	}
 	symlinkReq, err := http.NewRequest(http.MethodGet, a.http.URL+"/api/artifacts/"+design.ID+"/file?path=project/escape.txt", nil)

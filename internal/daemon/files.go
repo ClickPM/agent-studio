@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/agent-studio/studio/internal/types"
 	"github.com/agent-studio/studio/internal/versioning"
@@ -30,16 +32,20 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	manifest, err := s.versioning.Manifest(r.Context(), artifact.ID, 0)
+	version, err := parseOptionalVersionQuery(r, artifact.CurrentVersion)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	files := make([]string, 0, len(manifest))
-	for _, f := range manifest {
-		files = append(files, f.Path)
+	manifest, err := s.versioning.Manifest(r.Context(), artifact.ID, version)
+	if err != nil {
+		writeServiceError(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": files})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version": version,
+		"files":   manifest,
+	})
 }
 
 func (s *Server) getFile(w http.ResponseWriter, r *http.Request) {
@@ -48,13 +54,33 @@ func (s *Server) getFile(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	rawPath := r.URL.Query().Get("path")
-	data, meta, err := s.versioning.ReadFile(r.Context(), artifact.ID, 0, rawPath)
+	version, err := parseOptionalVersionQuery(r, artifact.CurrentVersion)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": meta.Path, "content": string(data)})
+	rawPath := r.URL.Query().Get("path")
+	data, meta, err := s.versioning.ReadFile(r.Context(), artifact.ID, version, rawPath)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	encoding := "utf8"
+	content := ""
+	if utf8.Valid(data) && bytes.IndexByte(data, 0) < 0 {
+		content = string(data)
+	} else {
+		encoding = "base64"
+		content = base64.StdEncoding.EncodeToString(data)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":     meta.Path,
+		"version":  version,
+		"sha256":   meta.SHA256,
+		"size":     meta.Size,
+		"encoding": encoding,
+		"content":  content,
+	})
 }
 
 func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
@@ -68,10 +94,15 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
+	base, status, code, msg := resolveBaseVersion(r, nil, false)
+	if status != 0 {
+		writeError(w, status, code, msg)
+		return
+	}
 	var body struct {
 		Content *string `json:"content"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -81,10 +112,11 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 	}
 	data := []byte(*body.Content)
 	res, err := s.versioning.Commit(r.Context(), versioning.CommitRequest{
-		ArtifactID: artifact.ID,
-		Kind:       "file",
-		Principal:  versioningPrincipal(r, ""),
-		Changes:    []versioning.Change{{Path: rawPath, Content: data}},
+		ArtifactID:  artifact.ID,
+		BaseVersion: base,
+		Kind:        "file",
+		Principal:   versioningPrincipal(r, ""),
+		Changes:     []versioning.Change{{Path: rawPath, Content: data}},
 	})
 	if err != nil {
 		writeServiceError(w, err)

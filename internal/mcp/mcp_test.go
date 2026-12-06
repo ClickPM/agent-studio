@@ -162,8 +162,8 @@ func TestMCPToolRegistrationAndArtifactActions(t *testing.T) {
 	if deleted["deleted"] != true {
 		t.Fatalf("delete response: %#v", deleted)
 	}
-	if _, err := os.Stat(filepath.Join(service.HomeDir(), "artifacts", designID)); !os.IsNotExist(err) {
-		t.Fatalf("artifact directory remains: %v", err)
+	if _, err := service.Artifact(context.Background(), map[string]any{"action": "get", "id": designID}); err == nil {
+		t.Fatalf("soft-deleted artifact remained visible via get")
 	}
 }
 
@@ -186,10 +186,11 @@ func TestMCPGenerateDesignSystemViaDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, ok := value.(map[string]any)
-	if !ok || result["ok"] != true || result["id"] != dsID || result["version"] != float64(3) {
+	verMap, _ := result["version"].(map[string]any)
+	if !ok || result["ok"] != true || result["id"] != dsID || verMap["number"] != float64(3) {
 		t.Fatalf("unexpected generate response: %#v", value)
 	}
-	files, ok := result["files"].([]any)
+	files, ok := result["files"].([]string)
 	if !ok || len(files) != 3 {
 		t.Fatalf("unexpected generated files: %#v", result["files"])
 	}

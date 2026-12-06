@@ -339,7 +339,7 @@ func TestContentRouterBridgeInjectionAndHistoricalVersions(t *testing.T) {
 	a.request(http.MethodPut, "/api/artifacts/"+page.ID+"/file?path=app.js", map[string]any{"content": "console.log(1);"}, http.StatusOK)
 
 	// Corrupt the work-tree index.html to prove content router serves from blobs!
-	if err := os.WriteFile(filepath.Join(page.RootDir, "index.html"), []byte("CORRUPTED DISK"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(a.workDir(page.ID), "index.html"), []byte("CORRUPTED DISK"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

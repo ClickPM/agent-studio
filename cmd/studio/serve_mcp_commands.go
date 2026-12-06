@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-studio/studio/internal/blobstore"
 	"github.com/agent-studio/studio/internal/daemon"
 	mcpservice "github.com/agent-studio/studio/internal/mcp"
 	"github.com/spf13/cobra"
@@ -19,6 +20,7 @@ import (
 func newServeCommand(options *globalOptions) *cobra.Command {
 	var open bool
 	var mode, publicURL, contentURL string
+	var maxBlobBytes, maxRequestBytes int64
 	command := &cobra.Command{
 		Use: "serve", Short: "Start the HTTP/WebSocket daemon", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -27,11 +29,13 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 				listenAddr = "0.0.0.0:4810"
 			}
 			service, err := daemon.New(daemon.Config{
-				HomeDir:    options.home,
-				Addr:       listenAddr,
-				Mode:       mode,
-				PublicURL:  publicURL,
-				ContentURL: contentURL,
+				HomeDir:         options.home,
+				Addr:            listenAddr,
+				Mode:            mode,
+				PublicURL:       publicURL,
+				ContentURL:      contentURL,
+				MaxBlobBytes:    maxBlobBytes,
+				MaxRequestBytes: maxRequestBytes,
 			})
 			if err != nil {
 				return err
@@ -77,6 +81,8 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 	command.Flags().StringVar(&mode, "mode", daemon.ModeLocal, "deployment mode: local or remote")
 	command.Flags().StringVar(&publicURL, "public-url", "", "public workbench/API origin URL (required in remote mode)")
 	command.Flags().StringVar(&contentURL, "content-url", "", "isolated content origin URL (required in remote mode)")
+	command.Flags().Int64Var(&maxBlobBytes, "max-blob-bytes", blobstore.DefaultMaxSize, "maximum size in bytes of a single uploaded blob")
+	command.Flags().Int64Var(&maxRequestBytes, "max-request-bytes", daemon.DefaultMaxRequestBytes, "maximum size in bytes of a JSON API request body")
 	return command
 }
 

@@ -177,7 +177,7 @@ func (s *Server) createLoginLink(w http.ResponseWriter, r *http.Request) {
 		Next string `json:"next"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
-		if err := decodeJSON(r, &body); err != nil {
+		if err := s.decodeJSON(r, &body); err != nil {
 			writeServiceError(w, err)
 			return
 		}
@@ -211,7 +211,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token string `json:"token"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -258,7 +258,7 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 		Role string `json:"role"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}

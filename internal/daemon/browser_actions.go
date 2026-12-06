@@ -29,7 +29,7 @@ func (s *Server) tasteArtifact(w http.ResponseWriter, r *http.Request) {
 		URL           string `json:"url"`
 		ApplyToTokens bool   `json:"applyToTokens"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -98,7 +98,7 @@ func (s *Server) snapshotArtifact(w http.ResponseWriter, r *http.Request) {
 		Theme  string `json:"theme"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
-		if err := decodeJSON(r, &body); err != nil {
+		if err := s.decodeJSON(r, &body); err != nil {
 			writeServiceError(w, err)
 			return
 		}
@@ -167,7 +167,7 @@ func (s *Server) exportArtifact(w http.ResponseWriter, r *http.Request) {
 		DurationSec float64 `json:"durationSec"`
 		SheetName   string  `json:"sheetName"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
 		return
 	}
