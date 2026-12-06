@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"mime"
 	"os"
 	"path"
@@ -140,9 +141,10 @@ type VersionMeta struct {
 
 // CommitResult is returned by Commit and Rollback.
 type CommitResult struct {
-	Artifact  *types.Artifact
-	Version   *VersionMeta
-	Unchanged bool
+	Artifact       *types.Artifact
+	Version        *VersionMeta
+	Unchanged      bool
+	MaterializeErr error `json:"-"`
 }
 
 // FileMeta describes one file in a version manifest.
@@ -175,7 +177,8 @@ type Limits struct {
 	MaxVersionBytes int64
 }
 
-// OnCommitFunc is invoked after a new version is committed and materialized.
+// OnCommitFunc is invoked after a new version is committed (even if work-tree
+// materialization failed and will be repaired on the next read or startup).
 type OnCommitFunc func(result *CommitResult)
 
 // Config configures a versioning Service.
@@ -564,21 +567,24 @@ func (s *Service) commitLocked(ctx context.Context, req CommitRequest) (*CommitR
 
 	// Materialize the committed version to <home>/artifacts/<id>/.
 	workDir := s.store.ArtifactWorkDir(req.ArtifactID)
-	var matErr error
+	var rawMatErr error
 	if !isCreate && prevMaterialized == prevCurrent && prevCurrent > 0 && isDirectory(workDir) {
-		matErr = s.materializeIncremental(workDir, changes, nextManifest)
+		rawMatErr = s.materializeIncremental(workDir, changes, nextManifest)
 	} else {
-		matErr = s.materializeFullRebuild(workDir, nextManifest)
+		rawMatErr = s.materializeFullRebuild(workDir, nextManifest)
 	}
-	if matErr != nil {
+	var matErr error
+	if rawMatErr != nil {
 		// Committed version is NOT rolled back; materialized_version remains stale
 		// so EnsureMaterialized / startup RepairAll will rebuild on next access.
-		return nil, fmt.Errorf("versioning: materialize v%d for %s: %w", nextNum, req.ArtifactID, matErr)
+		matErr = fmt.Errorf("versioning: materialize v%d for %s: %w", nextNum, req.ArtifactID, rawMatErr)
+		log.Printf("versioning: materialize failed for artifact %s v%d: %v", req.ArtifactID, nextNum, rawMatErr)
+	} else if err := s.store.UpdateMaterializedVersion(ctx, req.ArtifactID, nextNum); err != nil {
+		matErr = fmt.Errorf("versioning: update materialized_version v%d for %s: %w", nextNum, req.ArtifactID, err)
+		log.Printf("versioning: update materialized_version failed for artifact %s v%d: %v", req.ArtifactID, nextNum, err)
+	} else {
+		updatedArtifact.MaterializedVersion = nextNum
 	}
-	if err := s.store.UpdateMaterializedVersion(ctx, req.ArtifactID, nextNum); err != nil {
-		return nil, err
-	}
-	updatedArtifact.MaterializedVersion = nextNum
 
 	var restoredCopy *int
 	if req.RestoredFrom != nil {
@@ -602,9 +608,10 @@ func (s *Service) commitLocked(ctx context.Context, req CommitRequest) (*CommitR
 		Changes:      changes,
 	}
 	return &CommitResult{
-		Artifact:  updatedArtifact,
-		Version:   meta,
-		Unchanged: false,
+		Artifact:       updatedArtifact,
+		Version:        meta,
+		Unchanged:      false,
+		MaterializeErr: matErr,
 	}, nil
 }
 
@@ -772,30 +779,40 @@ func validateManifest(manifest map[string]manifestEntry, limits Limits) (int64, 
 	}
 	sort.Strings(paths)
 
+	type dirOwner struct {
+		rawPrefix string
+		fullPath  string
+	}
 	foldedFiles := make(map[string]string, len(paths))
-	foldedDirs := make(map[string]string)
+	foldedDirs := make(map[string]dirOwner)
 	for _, p := range paths {
-		fold := strings.ToLower(p)
+		fold := store.PathCollisionKey(p)
 		if existing, exists := foldedFiles[fold]; exists && existing != p {
-			return 0, &UnsafePathError{Path: p, Reason: fmt.Sprintf("case-folding collision with %q", existing)}
+			return 0, &UnsafePathError{Path: p, Reason: fmt.Sprintf("path collision with %q", existing)}
 		}
 		foldedFiles[fold] = p
-		// Record every ancestor directory prefix (case-folded).
-		for idx := strings.IndexByte(fold, '/'); idx >= 0; {
-			prefix := fold[:idx]
-			if _, ok := foldedDirs[prefix]; !ok {
-				foldedDirs[prefix] = p
+		// Record every ancestor directory prefix under the NFC + case-folded collision key.
+		for idx := strings.IndexByte(p, '/'); idx >= 0; {
+			rawPrefix := p[:idx]
+			foldPrefix := store.PathCollisionKey(rawPrefix)
+			if existing, ok := foldedDirs[foldPrefix]; ok {
+				if existing.rawPrefix != rawPrefix {
+					return 0, &UnsafePathError{Path: p, Reason: fmt.Sprintf("directory collision with %q", existing.fullPath)}
+				}
+			} else {
+				foldedDirs[foldPrefix] = dirOwner{rawPrefix: rawPrefix, fullPath: p}
 			}
-			next := strings.IndexByte(fold[idx+1:], '/')
+			next := strings.IndexByte(p[idx+1:], '/')
 			if next < 0 {
 				break
 			}
 			idx += 1 + next
 		}
 	}
-	for fold, orig := range foldedFiles {
-		if conflictPath, isDir := foldedDirs[fold]; isDir {
-			return 0, &UnsafePathError{Path: orig, Reason: fmt.Sprintf("file path conflicts with directory in %q", conflictPath)}
+	for _, p := range paths {
+		fold := store.PathCollisionKey(p)
+		if conflict, isDir := foldedDirs[fold]; isDir {
+			return 0, &UnsafePathError{Path: p, Reason: fmt.Sprintf("file path conflicts with directory in %q", conflict.fullPath)}
 		}
 	}
 	return totalBytes, nil

@@ -120,6 +120,10 @@ func (s *Server) snapshotArtifact(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if _, err := s.versioning.EnsureMaterialized(r.Context(), artifact.ID); err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	data, err := s.browser.Snapshot(r.Context(), artifactURL(r, artifact.ID, body.Path, body.Theme), body.Width, body.Height, body.Theme)
 	if err != nil {
 		writeBrowserError(w, err)

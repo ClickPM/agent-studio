@@ -15,15 +15,23 @@ import (
 	"github.com/google/uuid"
 )
 
+// MigrationError describes one skipped or problematic path encountered during
+// automatic v1 → v2 migration.
+type MigrationError struct {
+	ArtifactID string `json:"artifactId,omitempty"`
+	Path       string `json:"path"`
+	Reason     string `json:"reason"`
+}
+
 // MigrationReport is persisted to <home>/migrations/v2-report.json after an
 // automatic v1 → v2 migration.
 type MigrationReport struct {
-	Artifacts       int      `json:"artifacts"`
-	Files           int      `json:"files"`
-	Bytes           int64    `json:"bytes"`
-	SkippedSymlinks []string `json:"skippedSymlinks"`
-	MissingRoots    []string `json:"missingRoots"`
-	Errors          []string `json:"errors"`
+	Artifacts       int              `json:"artifacts"`
+	Files           int              `json:"files"`
+	Bytes           int64            `json:"bytes"`
+	SkippedSymlinks []string         `json:"skippedSymlinks"`
+	MissingRoots    []string         `json:"missingRoots"`
+	Errors          []MigrationError `json:"errors"`
 }
 
 const schemaV2DDL = `
@@ -245,6 +253,86 @@ type migratedFile struct {
 	Size       int64
 }
 
+type migrationCandidate struct {
+	relPath  string
+	diskPath string
+}
+
+func filterMigratedCandidates(artifactID string, candidates []migrationCandidate) (kept []migrationCandidate, errs []MigrationError) {
+	sorted := make([]migrationCandidate, len(candidates))
+	copy(sorted, candidates)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].relPath < sorted[j].relPath })
+
+	type dirOwner struct {
+		rawPrefix string
+		fullPath  string
+	}
+	keptFiles := make(map[string]string, len(sorted))
+	keptDirs := make(map[string]dirOwner)
+
+	for _, c := range sorted {
+		key := PathCollisionKey(c.relPath)
+		if existing, exists := keptFiles[key]; exists {
+			errs = append(errs, MigrationError{
+				ArtifactID: artifactID,
+				Path:       c.relPath,
+				Reason:     fmt.Sprintf("collides with %s", existing),
+			})
+			continue
+		}
+		if owner, isDir := keptDirs[key]; isDir {
+			errs = append(errs, MigrationError{
+				ArtifactID: artifactID,
+				Path:       c.relPath,
+				Reason:     fmt.Sprintf("collides with %s", owner.fullPath),
+			})
+			continue
+		}
+
+		var ancestorConflict string
+		type prefixEntry struct {
+			rawPrefix  string
+			foldPrefix string
+		}
+		var prefixes []prefixEntry
+		for idx := strings.IndexByte(c.relPath, '/'); idx >= 0; {
+			rawPrefix := c.relPath[:idx]
+			foldPrefix := PathCollisionKey(rawPrefix)
+			if existing, isFile := keptFiles[foldPrefix]; isFile {
+				ancestorConflict = existing
+				break
+			}
+			if owner, exists := keptDirs[foldPrefix]; exists && owner.rawPrefix != rawPrefix {
+				ancestorConflict = owner.fullPath
+				break
+			}
+			prefixes = append(prefixes, prefixEntry{rawPrefix: rawPrefix, foldPrefix: foldPrefix})
+			next := strings.IndexByte(c.relPath[idx+1:], '/')
+			if next < 0 {
+				break
+			}
+			idx += 1 + next
+		}
+		if ancestorConflict != "" {
+			errs = append(errs, MigrationError{
+				ArtifactID: artifactID,
+				Path:       c.relPath,
+				Reason:     fmt.Sprintf("collides with %s", ancestorConflict),
+			})
+			continue
+		}
+
+		keptFiles[key] = c.relPath
+		for _, pe := range prefixes {
+			if _, exists := keptDirs[pe.foldPrefix]; !exists {
+				keptDirs[pe.foldPrefix] = dirOwner{rawPrefix: pe.rawPrefix, fullPath: c.relPath}
+			}
+		}
+		kept = append(kept, c)
+	}
+	return kept, errs
+}
+
 func (s *Store) migrateV1ToV2(beforeCommit func(*sql.Tx) error) (retErr error) {
 	// 1. Pre-migration full backup via VACUUM INTO (must run outside any tx).
 	backupsDir := filepath.Join(s.homeDir, "backups")
@@ -302,7 +390,7 @@ func (s *Store) migrateV1ToV2(beforeCommit func(*sql.Tx) error) (retErr error) {
 		Artifacts:       len(legacyArtifacts),
 		SkippedSymlinks: make([]string, 0),
 		MissingRoots:    make([]string, 0),
-		Errors:          make([]string, 0),
+		Errors:          make([]MigrationError, 0),
 	}
 	migratedFiles := make(map[string][]migratedFile, len(legacyArtifacts))
 	zeroCopy := make(map[string]bool, len(legacyArtifacts))
@@ -321,7 +409,7 @@ func (s *Store) migrateV1ToV2(beforeCommit func(*sql.Tx) error) (retErr error) {
 			return fmt.Errorf("store: migrate stat artifact %s root %q: %w", a.ID, a.RootDir, statErr)
 		}
 
-		var files []migratedFile
+		var candidates []migrationCandidate
 		walkErr := filepath.WalkDir(a.RootDir, func(current string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -342,34 +430,48 @@ func (s *Store) migrateV1ToV2(beforeCommit func(*sql.Tx) error) (retErr error) {
 				return nil
 			}
 			if !entry.Type().IsRegular() {
-				report.Errors = append(report.Errors, fmt.Sprintf("%s:%s: skipped non-regular file", a.ID, relSlash))
+				report.Errors = append(report.Errors, MigrationError{
+					ArtifactID: a.ID,
+					Path:       relSlash,
+					Reason:     "skipped non-regular file",
+				})
 				return nil
 			}
-			f, err := os.Open(current)
-			if err != nil {
-				return fmt.Errorf("open %s: %w", current, err)
-			}
-			sha, size, putErr := blobs.Put(f)
-			closeErr := f.Close()
-			if putErr != nil {
-				return fmt.Errorf("store blob for %s: %w", current, putErr)
-			}
-			if closeErr != nil {
-				return fmt.Errorf("close %s: %w", current, closeErr)
-			}
-			files = append(files, migratedFile{Path: relSlash, BlobSHA256: sha, Size: size})
-			report.Files++
-			report.Bytes += size
+			candidates = append(candidates, migrationCandidate{relPath: relSlash, diskPath: current})
 			return nil
 		})
 		if walkErr != nil {
 			return fmt.Errorf("store: migrate walk artifact %s: %w", a.ID, walkErr)
 		}
-		sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+
+		keptCandidates, collisionErrs := filterMigratedCandidates(a.ID, candidates)
+		report.Errors = append(report.Errors, collisionErrs...)
+		skippedCollision := len(collisionErrs) > 0
+
+		files := make([]migratedFile, 0, len(keptCandidates))
+		for _, c := range keptCandidates {
+			f, err := os.Open(c.diskPath)
+			if err != nil {
+				return fmt.Errorf("open %s: %w", c.diskPath, err)
+			}
+			sha, size, putErr := blobs.Put(f)
+			closeErr := f.Close()
+			if putErr != nil {
+				return fmt.Errorf("store blob for %s: %w", c.diskPath, putErr)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("close %s: %w", c.diskPath, closeErr)
+			}
+			files = append(files, migratedFile{Path: c.relPath, BlobSHA256: sha, Size: size})
+			report.Files++
+			report.Bytes += size
+		}
 		migratedFiles[a.ID] = files
 
 		if sameCanonicalPath(a.RootDir, expectedWorkDir) {
-			zeroCopy[a.ID] = true
+			if !skippedCollision {
+				zeroCopy[a.ID] = true
+			}
 		} else {
 			needsMaterialize = append(needsMaterialize, a.ID)
 		}

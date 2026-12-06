@@ -18,6 +18,8 @@ import (
 
 	"github.com/agent-studio/studio/internal/types"
 	"github.com/google/uuid"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 	_ "modernc.org/sqlite"
 )
 
@@ -49,6 +51,14 @@ func (e *UnsafePathError) Error() string {
 // ErrInvalidDataPath indicates a structurally safe path that violates a
 // data-endpoint requirement (such as not ending in .json).
 var ErrInvalidDataPath = errors.New("store: invalid data path")
+
+// PathCollisionKey returns the canonical Unicode NFC + full case-folded key
+// used to detect file and directory collisions across case- and
+// normalization-insensitive filesystems (APFS, NTFS). Paths are always stored
+// verbatim; this key is only used for collision detection.
+func PathCollisionKey(p string) string {
+	return cases.Fold().String(norm.NFC.String(p))
+}
 
 // ValidatePath checks the platform-v2 §5.3 path rules without normalizing.
 func ValidatePath(p string) error {
@@ -90,7 +100,7 @@ func ValidatePath(p string) error {
 			return &UnsafePathError{Path: p, Reason: "dot segments are not allowed"}
 		}
 	}
-	if strings.HasPrefix(strings.ToLower(p), ".studio") {
+	if strings.HasPrefix(PathCollisionKey(p), ".studio") {
 		return &UnsafePathError{Path: p, Reason: "paths starting with .studio are reserved"}
 	}
 	return nil

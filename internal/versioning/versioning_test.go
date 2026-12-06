@@ -495,3 +495,171 @@ func TestConcurrentCommitsNoLostUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestUnicodeNormalizationAndCaseFoldingCollisions(t *testing.T) {
+	const (
+		cafeNFC = "caf\u00e9.txt"
+		cafeNFD = "cafe\u0301.txt"
+		eNFC    = "\u00e9"
+		eNFD    = "e\u0301"
+	)
+	cases := []struct {
+		name     string
+		initial  string
+		conflict string
+	}{
+		{"nfc_then_nfd", cafeNFC, cafeNFD},
+		{"nfd_then_nfc", cafeNFD, cafeNFC},
+		{"kelvin_vs_k", "\u212a.txt", "k.txt"},
+		{"k_vs_kelvin", "k.txt", "\u212a.txt"},
+		{"strasse_upper_vs_eszett", "STRASSE.txt", "stra\u00dfe.txt"},
+		{"eszett_vs_strasse_upper", "stra\u00dfe.txt", "STRASSE.txt"},
+		{"dir_nfc_vs_file_nfd", eNFC + "/x.txt", eNFD},
+		{"file_nfd_vs_dir_nfc", eNFD, eNFC + "/x.txt"},
+		{"ancestor_dir_nfc_vs_nfd", eNFC + "/a.txt", eNFD + "/b.txt"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, s, _ := newTestService(t, versioning.Limits{})
+			ctx := context.Background()
+
+			created, err := svc.Commit(ctx, versioning.CommitRequest{
+				Kind:      "create",
+				Principal: testPrincipal,
+				Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "Unicode Collision " + tc.name},
+				Changes:   []versioning.Change{{Path: tc.initial, Content: []byte("first")}},
+			})
+			if err != nil {
+				t.Fatalf("initial commit(%q) failed: %v", tc.initial, err)
+			}
+			id := created.Artifact.ID
+
+			// Verify original path was stored verbatim without rewriting.
+			manifest, err := svc.Manifest(ctx, id, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(manifest) != 1 || manifest[0].Path != tc.initial {
+				t.Fatalf("stored path = %+v, want verbatim %q", manifest, tc.initial)
+			}
+
+			_, err = svc.Commit(ctx, versioning.CommitRequest{
+				ArtifactID: id,
+				Kind:       "file",
+				Principal:  testPrincipal,
+				Changes:    []versioning.Change{{Path: tc.conflict, Content: []byte("second")}},
+			})
+			var unsafe *versioning.UnsafePathError
+			if !errors.As(err, &unsafe) {
+				t.Fatalf("colliding commit(%q vs %q) err = %v, want *UnsafePathError", tc.conflict, tc.initial, err)
+			}
+			msg := unsafe.Error()
+			if !strings.Contains(msg, fmt.Sprintf("%q", tc.initial)) || !strings.Contains(msg, fmt.Sprintf("%q", tc.conflict)) {
+				t.Fatalf("error %q should name both colliding paths %q and %q", msg, tc.initial, tc.conflict)
+			}
+
+			// Verify no new version was created.
+			art, err := s.Get(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if art.CurrentVersion != 1 {
+				t.Fatalf("current_version = %d after rejected commit, want 1", art.CurrentVersion)
+			}
+		})
+	}
+}
+
+func TestCommitSucceedsWhenMaterializationFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("skipping chmod 0500 materialization failure test when running as root")
+	}
+
+	svc, s, home := newTestService(t, versioning.Limits{})
+	ctx := context.Background()
+
+	var events []*versioning.CommitResult
+	svc.SetOnCommit(func(res *versioning.CommitResult) {
+		events = append(events, res)
+	})
+
+	v1, err := svc.Commit(ctx, versioning.CommitRequest{
+		Kind:      "create",
+		Principal: testPrincipal,
+		Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "Materialize Failure"},
+		Changes:   []versioning.Change{{Path: "index.html", Content: []byte("<h1>v1</h1>")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v1.MaterializeErr != nil {
+		t.Fatalf("v1 MaterializeErr = %v, want nil", v1.MaterializeErr)
+	}
+	id := v1.Artifact.ID
+	workDir := filepath.Join(home, "artifacts", id)
+
+	if err := os.Chmod(workDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(workDir, 0o755) })
+
+	// Commit v2 while workDir is read-only: SQLite commit succeeds, materialization fails.
+	v2, err := svc.Commit(ctx, versioning.CommitRequest{
+		ArtifactID: id,
+		Kind:       "file",
+		Principal:  testPrincipal,
+		Changes:    []versioning.Change{{Path: "notes.txt", Content: []byte("v2-body")}},
+	})
+	if err != nil {
+		t.Fatalf("Commit returned err=%v after SQLite commit; want nil error with MaterializeErr set", err)
+	}
+	if v2 == nil || v2.Unchanged || v2.Version == nil || v2.Version.Number != 2 {
+		t.Fatalf("unexpected v2 result: %+v", v2)
+	}
+	if v2.MaterializeErr == nil {
+		t.Fatal("v2.MaterializeErr = nil, want non-nil materialization error")
+	}
+	if v2.Artifact.MaterializedVersion != 1 {
+		t.Fatalf("v2.Artifact.MaterializedVersion = %d, want stale 1", v2.Artifact.MaterializedVersion)
+	}
+	if len(events) != 2 || events[1].Version.Number != 2 {
+		t.Fatalf("onCommit events = %d (last=%+v), want 2 with v2", len(events), events)
+	}
+
+	// Verify version 2 row exists in SQLite and materialized_version stayed stale at 1.
+	vr, err := s.LoadVersionMeta(ctx, id, 2)
+	if err != nil || vr.Number != 2 {
+		t.Fatalf("LoadVersionMeta(v2) = (%+v, %v), want v2 row", vr, err)
+	}
+	reloaded, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.CurrentVersion != 2 || reloaded.MaterializedVersion != 1 {
+		t.Fatalf("reloaded versions = (current=%d, materialized=%d), want (2, 1)", reloaded.CurrentVersion, reloaded.MaterializedVersion)
+	}
+
+	// Restore directory permissions and verify EnsureMaterialized catches up.
+	if err := os.Chmod(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rebuiltDir, err := svc.EnsureMaterialized(ctx, id)
+	if err != nil {
+		t.Fatalf("EnsureMaterialized failed after restoring permissions: %v", err)
+	}
+	if rebuiltDir != workDir {
+		t.Fatalf("EnsureMaterialized dir = %q, want %q", rebuiltDir, workDir)
+	}
+	gotNotes, err := os.ReadFile(filepath.Join(workDir, "notes.txt"))
+	if err != nil || string(gotNotes) != "v2-body" {
+		t.Fatalf("rebuilt notes.txt = (%q, %v), want %q", gotNotes, err, "v2-body")
+	}
+	repaired, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repaired.MaterializedVersion != 2 {
+		t.Fatalf("repaired MaterializedVersion = %d, want 2", repaired.MaterializedVersion)
+	}
+}

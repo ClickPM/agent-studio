@@ -408,3 +408,52 @@ func TestCLIHelpAndUnknownCommand(t *testing.T) {
 		t.Fatal(fmt.Sprintf("unknown command unexpectedly succeeded"))
 	}
 }
+
+func TestErrorCountFromResult(t *testing.T) {
+	valid := []struct {
+		name  string
+		value any
+		want  int
+	}{
+		{"zero_int", map[string]any{"errorCount": 0, "passed": true}, 0},
+		{"positive_float", map[string]any{"errorCount": float64(3), "passed": false}, 3},
+		{"struct_value", struct {
+			ErrorCount int `json:"errorCount"`
+		}{ErrorCount: 2}, 2},
+	}
+	for _, tc := range valid {
+		t.Run("valid_"+tc.name, func(t *testing.T) {
+			got, err := errorCountFromResult(tc.value)
+			if err != nil {
+				t.Fatalf("errorCountFromResult(%#v) unexpected err: %v", tc.value, err)
+			}
+			if got != tc.want {
+				t.Fatalf("errorCountFromResult(%#v) = %d, want %d", tc.value, got, tc.want)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name  string
+		value any
+	}{
+		{"nil_value", nil},
+		{"missing_field", map[string]any{"passed": true}},
+		{"null_field", map[string]any{"errorCount": nil}},
+		{"string_field", map[string]any{"errorCount": "0"}},
+		{"bool_field", map[string]any{"errorCount": false}},
+		{"fractional_float", map[string]any{"errorCount": 1.5}},
+		{"negative_count", map[string]any{"errorCount": -1}},
+		{"wrong_case_field", map[string]any{"ErrorCount": 0}},
+		{"non_object_string", "not-an-object"},
+		{"non_object_slice", []int{1, 2}},
+		{"unmarshalable", make(chan int)},
+	}
+	for _, tc := range invalid {
+		t.Run("invalid_"+tc.name, func(t *testing.T) {
+			if got, err := errorCountFromResult(tc.value); err == nil {
+				t.Fatalf("errorCountFromResult(%#v) = %d, want error", tc.value, got)
+			}
+		})
+	}
+}

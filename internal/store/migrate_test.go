@@ -374,3 +374,136 @@ func TestFailedMigrationRollsBackToV1(t *testing.T) {
 		t.Fatal("v2-report.json was written despite failed migration")
 	}
 }
+
+func TestMigrateV1ToV2CollidingPaths(t *testing.T) {
+	cases := []struct {
+		name   string
+		first  string
+		second string
+	}{
+		{"ligature_fi", "fi.txt", "\ufb01.txt"},
+		{"full_fold_strasse", "STRASSE.txt", "stra\u00dfe.txt"},
+		{"nfc_vs_nfd", "caf\u00e9.txt", "cafe\u0301.txt"},
+		{"ascii_case", "Notes.txt", "notes.txt"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			dbPath := filepath.Join(home, "studio.db")
+			legacyDB, err := sql.Open("sqlite", dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := legacyDB.Exec(legacyV1Schema); err != nil {
+				t.Fatal(err)
+			}
+
+			artID := "legacy-collision"
+			artRoot := filepath.Join(home, "artifacts", artID)
+			if err := os.MkdirAll(artRoot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(artRoot, tc.first), []byte("content-first"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(artRoot, tc.second), []byte("content-second"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			entries, err := os.ReadDir(artRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 2 {
+				_ = legacyDB.Close()
+				t.Skipf("filesystem merged colliding filenames %q and %q into %d entry", tc.first, tc.second, len(entries))
+			}
+
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			if _, err := legacyDB.Exec(
+				`INSERT INTO artifacts (id, type, title, root_dir, design_system_id, session_id, agent_name, created_at, updated_at)
+				 VALUES (?, 'page', 'Colliding Legacy', ?, '', '', '', ?, ?)`,
+				artID, artRoot, now, now,
+			); err != nil {
+				t.Fatal(err)
+			}
+			if err := legacyDB.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			s, err := New(home)
+			if err != nil {
+				t.Fatalf("migration failed on colliding legacy names: %v", err)
+			}
+			defer s.Close()
+
+			// Determine expected kept/skipped by byte order of actual directory entries.
+			kept, skipped := tc.first, tc.second
+			if skipped < kept {
+				kept, skipped = skipped, kept
+			}
+
+			manifest, err := s.LoadVersionManifest(context.Background(), artID, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(manifest) != 1 || manifest[0].Path != kept {
+				t.Fatalf("migrated manifest = %+v, want single kept path %q", manifest, kept)
+			}
+
+			reportBytes, err := os.ReadFile(filepath.Join(home, "migrations", "v2-report.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report MigrationReport
+			if err := json.Unmarshal(reportBytes, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Files != 1 {
+				t.Fatalf("report.Files = %d, want 1", report.Files)
+			}
+			wantReason := "collides with " + kept
+			if len(report.Errors) != 1 || report.Errors[0].Path != skipped || report.Errors[0].Reason != wantReason {
+				t.Fatalf("report.Errors = %+v, want [{Path:%q Reason:%q}]", report.Errors, skipped, wantReason)
+			}
+		})
+	}
+}
+
+func TestFilterMigratedCandidatesCollisions(t *testing.T) {
+	candidates := []migrationCandidate{
+		{relPath: "caf\u00e9.txt"},    // NFC: bytes c3 a9 (sorts after NFD 65 cc 81)
+		{relPath: "cafe\u0301.txt"},   // NFD: bytes 65 cc 81 (kept first in byte order)
+		{relPath: "STRASSE.txt"},      // bytes 53 ... (kept)
+		{relPath: "stra\u00dfe.txt"},  // bytes 73 ... (skipped)
+		{relPath: "\u212a.txt"},       // Kelvin: bytes e2 84 aa (skipped)
+		{relPath: "k.txt"},            // ASCII k: bytes 6b (kept)
+		{relPath: "e\u0301/x.txt"},    // NFD dir: bytes 65 cc 81 2f (kept)
+		{relPath: "\u00e9"},           // NFC file colliding with NFD dir: bytes c3 a9 (skipped)
+		{relPath: "ok.txt"},           // non-colliding (kept)
+	}
+	kept, errs := filterMigratedCandidates("art-1", candidates)
+	gotKept := make([]string, len(kept))
+	for i, c := range kept {
+		gotKept[i] = c.relPath
+	}
+	wantKept := []string{"STRASSE.txt", "cafe\u0301.txt", "e\u0301/x.txt", "k.txt", "ok.txt"}
+	if strings.Join(gotKept, "|") != strings.Join(wantKept, "|") {
+		t.Fatalf("kept = %q, want %q", gotKept, wantKept)
+	}
+	wantErrs := map[string]string{
+		"caf\u00e9.txt":   "collides with cafe\u0301.txt",
+		"stra\u00dfe.txt": "collides with STRASSE.txt",
+		"\u212a.txt":      "collides with k.txt",
+		"\u00e9":          "collides with e\u0301/x.txt",
+	}
+	if len(errs) != len(wantErrs) {
+		t.Fatalf("errs = %+v, want %d errors", errs, len(wantErrs))
+	}
+	for _, e := range errs {
+		if want, ok := wantErrs[e.Path]; !ok || e.Reason != want {
+			t.Fatalf("unexpected error %+v, want reason %q", e, want)
+		}
+	}
+}

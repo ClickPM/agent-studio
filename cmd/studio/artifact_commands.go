@@ -99,11 +99,15 @@ func newCheckCommand(options *globalOptions) *cobra.Command {
 					for _, diagnostic := range diagnosticsFromResult(result) {
 						fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s: %s\n", diagnostic.Severity, diagnostic.File, diagnostic.Code, diagnostic.Message)
 					}
-					if result.(map[string]any)["passed"] == true {
+					if m, ok := result.(map[string]any); ok && m["passed"] == true {
 						fmt.Fprintln(cmd.OutOrStdout(), "passed")
 					}
 				}
-				if count := errorCountFromResult(result); count > 0 {
+				count, err := errorCountFromResult(result)
+				if err != nil {
+					return err
+				}
+				if count > 0 {
 					return fmt.Errorf("conformance failed with %d error(s)", count)
 				}
 				return nil
@@ -235,13 +239,33 @@ func diagnosticsFromResult(value any) []types.Diagnostic {
 	return wrapper.Diagnostics
 }
 
-func errorCountFromResult(value any) int {
-	data, _ := json.Marshal(value)
-	var wrapper struct {
-		ErrorCount int `json:"errorCount"`
+func errorCountFromResult(value any) (int, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return 0, fmt.Errorf("decode check result: %w", err)
 	}
-	_ = json.Unmarshal(data, &wrapper)
-	return wrapper.ErrorCount
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return 0, fmt.Errorf("decode check result: %w", err)
+	}
+	if obj == nil {
+		return 0, fmt.Errorf("decode check result: expected JSON object")
+	}
+	raw, ok := obj["errorCount"]
+	if !ok {
+		return 0, fmt.Errorf("decode check result: missing errorCount")
+	}
+	var count *int
+	if err := json.Unmarshal(raw, &count); err != nil {
+		return 0, fmt.Errorf("decode check result errorCount: %w", err)
+	}
+	if count == nil {
+		return 0, fmt.Errorf("decode check result: errorCount is null")
+	}
+	if *count < 0 {
+		return 0, fmt.Errorf("decode check result: negative errorCount %d", *count)
+	}
+	return *count, nil
 }
 
 func writeCommandJSON(cmd *cobra.Command, value any) error {
