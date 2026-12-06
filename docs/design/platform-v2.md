@@ -410,7 +410,7 @@ Binary or large files: studio_upload then reference {path, blob}.
 ## 10. CLI
 
 - 所有产物命令（create/list/open/check/snapshot/export/data/comments/ds/taste）改为 HTTP API 客户端（新包 `internal/client`），支持 `--server`/`--token`；从不打开 `studio.db`。本地模式下 daemon 未运行时以 `--idle-timeout 30m` 拉起（修复 G8）。
-- 新增：`studio token create|list|revoke`、`studio login`（打印/打开一次性登录链接）、`studio project list|create`、`studio publish [<id>] --type T --dir D`（目录整体发布）、`studio history <id>`、`studio rollback <id> <version>`、`studio gc`、`studio stop`。
+- 新增：`studio token create|list|revoke`、`studio login`（打印/打开一次性登录链接）、`studio project list|create`、`studio publish [<id>] --type T --dir D [--project P]`（目录整体发布；`create` 同样支持 `--project`）、`studio history <id>`、`studio rollback <id> <version>`、`studio gc`、`studio stop`。
 - `types list`、`skill install` 保持本地；SKILL.md 改为"连接 MCP 后以服务端 instructions 为准"。
 
 ## 11. 工作台
