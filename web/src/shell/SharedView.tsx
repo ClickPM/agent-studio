@@ -1,3 +1,4 @@
+import { Moon, Sun } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createSharedEditorAPI,
@@ -13,7 +14,8 @@ import {
 import { DesignSystemEditor } from '../editors/design-system/DesignSystemEditor';
 import { DocsEditor } from '../editors/docs/DocsEditor';
 import { WhiteboardEditor } from '../editors/whiteboard/WhiteboardEditor';
-import { Badge, Spinner, formatRelativeDate } from './ui';
+import type { ThemeMode } from '../store/studioStore';
+import { Badge, IconButton, Spinner, formatRelativeDate } from './ui';
 
 const POLL_INTERVAL_MS = 15_000;
 // Content caps live 12 hours; take a fresh one well before that.
@@ -33,6 +35,19 @@ const TYPE_LABELS: Record<string, string> = {
 
 const HTML_ENTRY_TYPES = new Set(['page', 'design', 'slides', 'motion', 'design-system']);
 
+const THEME_STORAGE_KEY = 'agent-studio-theme';
+
+/** The viewer's saved theme, or light: shared boards are mostly authored on a light canvas. */
+function initialSharedTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // Storage can be unavailable in privacy modes.
+  }
+  return 'light';
+}
+
 const noopRunCheck = async (): Promise<void> => undefined;
 const noopOpenExport = (): void => undefined;
 
@@ -43,6 +58,22 @@ export function SharedView({ token }: { token: string }) {
   const [revision, setRevision] = useState(0);
   const versionRef = useRef<number | null>(null);
   const contentUrlAtRef = useRef(0);
+  const [theme, setTheme] = useState<ThemeMode>(initialSharedTheme);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('theme-light', theme === 'light');
+    document.documentElement.style.colorScheme = theme;
+  }, [theme]);
+
+  const toggleTheme = () => {
+    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // The theme still applies for this visit.
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -147,14 +178,14 @@ export function SharedView({ token }: { token: string }) {
       comments: [],
       diagnostics: [],
       revision,
-      theme: 'dark',
+      theme,
       api,
       readOnly: true,
       fitWidthOnLoad: true,
       onOpenExport: noopOpenExport,
       onRunCheck: noopRunCheck,
     };
-  }, [artifactRecord, revision, api]);
+  }, [artifactRecord, revision, api, theme]);
 
   if (status === 'loading') {
     return (
@@ -251,6 +282,13 @@ export function SharedView({ token }: { token: string }) {
         </div>
         <div className="workspace-topbar-actions shared-topbar-meta">
           <span className="shared-updated">Updated {formatRelativeDate(data.artifact.updatedAt)}</span>
+          <IconButton
+            data-testid="shared-theme-toggle"
+            label={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+            onClick={toggleTheme}
+          >
+            {theme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
+          </IconButton>
         </div>
       </header>
       <div className="workspace-body">
