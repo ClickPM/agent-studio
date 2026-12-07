@@ -24,7 +24,7 @@ import (
 )
 
 // SchemaVersion is the SQLite PRAGMA user_version for Platform v2+.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // DefaultProjectSlug is the slug of the built-in default project.
 const DefaultProjectSlug = "default"

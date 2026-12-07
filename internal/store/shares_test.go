@@ -85,6 +85,7 @@ func TestShareCRUDAndResolve(t *testing.T) {
 		Label:      "Permanent",
 		CreatedBy:  "agent-1",
 		CreatedAt:  now.Add(time.Minute),
+		Kind:       store.ShareKindAgent,
 	}
 	if err := s.CreateShare(ctx, share2); err != nil {
 		t.Fatalf("CreateShare 2: %v", err)
@@ -98,6 +99,20 @@ func TestShareCRUDAndResolve(t *testing.T) {
 	if len(list) != 2 || list[0].ID != share2.ID || list[1].ID != share1.ID {
 		t.Fatalf("unexpected ListShares order/count: %+v", list)
 	}
+	// Empty kind defaults to view; explicit agent kind round-trips.
+	if list[1].Kind != store.ShareKindView {
+		t.Fatalf("share1 kind = %q, want %q", list[1].Kind, store.ShareKindView)
+	}
+	if list[0].Kind != store.ShareKindAgent {
+		t.Fatalf("share2 kind = %q, want %q", list[0].Kind, store.ShareKindAgent)
+	}
+	gotByID, err := s.GetShareByID(ctx, "art-1", share2.ID)
+	if err != nil {
+		t.Fatalf("GetShareByID: %v", err)
+	}
+	if gotByID.Kind != store.ShareKindAgent {
+		t.Fatalf("GetShareByID kind = %q, want %q", gotByID.Kind, store.ShareKindAgent)
+	}
 
 	// Resolve valid token before expiry.
 	resolved, art, err := s.ResolveShareByTokenHash(ctx, share1.TokenHash, now.Add(time.Hour))
@@ -106,6 +121,16 @@ func TestShareCRUDAndResolve(t *testing.T) {
 	}
 	if resolved.ID != share1.ID || art.ID != "art-1" {
 		t.Fatalf("unexpected resolve result: share=%+v art=%+v", resolved, art)
+	}
+	if resolved.Kind != store.ShareKindView {
+		t.Fatalf("resolved kind = %q, want %q", resolved.Kind, store.ShareKindView)
+	}
+	resolvedAgent, _, err := s.ResolveShareByTokenHash(ctx, share2.TokenHash, now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("ResolveShareByTokenHash agent share: %v", err)
+	}
+	if resolvedAgent.Kind != store.ShareKindAgent {
+		t.Fatalf("resolved agent kind = %q, want %q", resolvedAgent.Kind, store.ShareKindAgent)
 	}
 
 	// Expired token fails with os.ErrNotExist.

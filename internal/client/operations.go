@@ -600,13 +600,16 @@ func isAPIError(err error, target **APIError) bool {
 }
 
 // CreateShare creates a read-only share link for artifactID.
-func (c *Client) CreateShare(ctx context.Context, artifactID string, expiresInHours *int, label string) (map[string]any, error) {
+func (c *Client) CreateShare(ctx context.Context, artifactID string, expiresInHours *int, label, kind string) (map[string]any, error) {
 	body := map[string]any{}
 	if expiresInHours != nil {
 		body["expiresInHours"] = *expiresInHours
 	}
 	if strings.TrimSpace(label) != "" {
 		body["label"] = strings.TrimSpace(label)
+	}
+	if strings.TrimSpace(kind) != "" {
+		body["kind"] = strings.TrimSpace(kind)
 	}
 	var out map[string]any
 	if err := c.DoJSON(ctx, http.MethodPost, "/api/artifacts/"+url.PathEscape(artifactID)+"/shares", nil, body, &out); err != nil {

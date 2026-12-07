@@ -820,6 +820,7 @@ func TestCLIShareCreateListRevoke(t *testing.T) {
 			ID     string `json:"id"`
 			Label  string `json:"label"`
 			Active bool   `json:"active"`
+			Kind   string `json:"kind"`
 		} `json:"share"`
 		URL string `json:"url"`
 	}
@@ -836,6 +837,27 @@ func TestCLIShareCreateListRevoke(t *testing.T) {
 	}
 	if !strings.Contains(listOut, shareRes.Share.ID) {
 		t.Fatalf("share list missing share id: %s", listOut)
+	}
+
+	agentOut, err := executeCLI(t, home, addr, "share", "create", artID, "--kind", "agent", "--json")
+	if err != nil {
+		t.Fatalf("studio share create --kind agent: %v\n%s", err, agentOut)
+	}
+	var agentShareRes struct {
+		Share struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"share"`
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(agentOut), &agentShareRes); err != nil {
+		t.Fatalf("parse agent share create: %v (%s)", err, agentOut)
+	}
+	if agentShareRes.Share.Kind != "agent" || !strings.Contains(agentShareRes.URL, "/pull") {
+		t.Fatalf("unexpected agent share result: %+v", agentShareRes)
+	}
+	if shareRes.Share.Kind != "view" {
+		t.Fatalf("default share kind = %q, want view", shareRes.Share.Kind)
 	}
 
 	revokeOut, err := executeCLI(t, home, addr, "share", "revoke", artID, shareRes.Share.ID, "--json")

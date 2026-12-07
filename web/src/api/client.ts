@@ -93,6 +93,7 @@ export interface ContentUrlResult {
 
 export interface ShareRecord {
   id: string;
+  kind: 'view' | 'agent';
   label: string;
   tokenHint: string;
   createdBy: string;
@@ -320,7 +321,7 @@ export interface StudioClient {
   installDesignSystem: (id: string, input?: string | { designSystemId?: string; baseVersion?: number }) => Promise<PublishResult>;
   extractTaste: (id: string, url: string, applyToTokens?: boolean) => Promise<TasteResult>;
   exportArtifact: (id: string, format: string, options?: Record<string, unknown>) => Promise<ExportResultRecord>;
-  createShare: (id: string, input?: { expiresInHours?: number; label?: string }) => Promise<CreateShareResult>;
+  createShare: (id: string, input?: { expiresInHours?: number; label?: string; kind?: 'view' | 'agent' }) => Promise<CreateShareResult>;
   listShares: (id: string) => Promise<{ shares: ShareRecord[] }>;
   revokeShare: (id: string, shareId: string) => Promise<{ share: ShareRecord }>;
 }

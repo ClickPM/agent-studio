@@ -69,25 +69,26 @@ type Config struct {
 // Server owns the daemon's resources. Handler may be used without Start,
 // which is useful for tests and for embedding the API in another HTTP server.
 type Server struct {
-	homeDir         string
-	mode            string
-	maxRequestBytes int64
-	idleTimeout     time.Duration
-	gcInterval      time.Duration
-	now             func() time.Time
-	lastActivity    atomic.Int64
-	gcMu            sync.Mutex
-	shutdownCh      chan struct{}
-	shutdownOnce    sync.Once
-	homeLock        *homeLock
-	store           *store.Store
-	blobs           *blobstore.Store
-	auth            *auth.Service
-	versioning      *versioning.Service
-	registry        *registry.Registry
-	exporter        *exporters.Manager
-	browser         Browser
-	presenter       *presenter
+	homeDir          string
+	mode             string
+	maxRequestBytes  int64
+	idleTimeout      time.Duration
+	gcInterval       time.Duration
+	now              func() time.Time
+	lastActivity     atomic.Int64
+	gcMu             sync.Mutex
+	shutdownCh       chan struct{}
+	shutdownOnce     sync.Once
+	homeLock         *homeLock
+	store            *store.Store
+	blobs            *blobstore.Store
+	auth             *auth.Service
+	versioning       *versioning.Service
+	registry         *registry.Registry
+	exporter         *exporters.Manager
+	shareExportSlots chan struct{}
+	browser          Browser
+	presenter        *presenter
 
 	explicitURLs bool
 
@@ -266,27 +267,28 @@ func New(cfg Config) (*Server, error) {
 	}
 	hub := newEventHub()
 	s := &Server{
-		homeDir:         homeDir,
-		mode:            mode,
-		maxRequestBytes: maxRequestBytes,
-		idleTimeout:     cfg.IdleTimeout,
-		gcInterval:      cfg.GCInterval,
-		now:             cfg.Now,
-		shutdownCh:      make(chan struct{}),
-		addr:            addr,
-		homeLock:        lock,
-		store:           index,
-		blobs:           blobs,
-		auth:            authSvc,
-		versioning:      vers,
-		registry:        catalogue,
-		exporter:        exporters.NewManager(renderer),
-		browser:         renderer,
-		explicitURLs:    explicitURLs,
-		publicSpec:      pubSpec,
-		contentSpec:     contentSpec,
-		hub:             hub,
-		readyCh:         make(chan struct{}),
+		homeDir:          homeDir,
+		mode:             mode,
+		maxRequestBytes:  maxRequestBytes,
+		idleTimeout:      cfg.IdleTimeout,
+		gcInterval:       cfg.GCInterval,
+		now:              cfg.Now,
+		shutdownCh:       make(chan struct{}),
+		addr:             addr,
+		homeLock:         lock,
+		store:            index,
+		blobs:            blobs,
+		auth:             authSvc,
+		versioning:       vers,
+		registry:         catalogue,
+		exporter:         exporters.NewManager(renderer),
+		shareExportSlots: make(chan struct{}, 2),
+		browser:          renderer,
+		explicitURLs:     explicitURLs,
+		publicSpec:       pubSpec,
+		contentSpec:      contentSpec,
+		hub:              hub,
+		readyCh:          make(chan struct{}),
 	}
 	s.presenter = newPresenter(presenterConfig{
 		hub:          hub,
@@ -719,6 +721,15 @@ func (s *Server) appRoutes() chi.Router {
 	r.Head("/api/share/{token}/file", s.getSharedFile)
 	r.Get("/api/share/{token}/data", s.getSharedData)
 	r.Head("/api/share/{token}/data", s.getSharedData)
+
+	// Public agent pull share API (no auth; GET/HEAD only).
+	r.Get("/api/share/{token}/pull", s.getSharePullManifest)
+	r.Head("/api/share/{token}/pull", s.getSharePullManifest)
+	r.Get("/api/share/{token}/pull/files/*", s.getSharePullFile)
+	r.Head("/api/share/{token}/pull/files/*", s.getSharePullFile)
+	r.Get("/api/share/{token}/pull/archive", s.getSharePullArchive)
+	r.Head("/api/share/{token}/pull/archive", s.getSharePullArchive)
+	r.Get("/api/share/{token}/pull/export/{format}", s.getSharePullExport)
 
 	// Authenticated API, WebSocket, and MCP namespace.
 	r.Group(func(r chi.Router) {

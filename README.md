@@ -275,7 +275,7 @@ When an agent initializes an MCP session, Agent Studio sends authoritative workf
 | `studio_comments` | Anchored review comments (`list`, `add`, `reply`, `resolve`, `pending`) |
 | `studio_project` | List, create, or update projects (including assigning or clearing a project's default `design_system_id`) |
 | `studio_design_system` | Check DS status (`status`), generate CSS/`DESIGN.md` (`generate`), install/sync DS (`install`), or extract tokens from a URL (`taste`) |
-| `studio_share` | Create, list, or revoke read-only share links (`create`, `list`, `revoke`) for an artifact's HEAD version |
+| `studio_share` | Create, list, or revoke share links (`create`, `list`, `revoke`) for an artifact's HEAD version; `kind` selects a human view page or an agent pull manifest |
 
 ---
 
@@ -327,7 +327,7 @@ studio open <id> [--prefer-embedded] [--json]
 studio check <id> [--version N] [--json]
 studio history <id> [--limit N] [--before N] [--from A --to B] [--json]
 studio rollback <id> <version> [--base-version N] [--message MSG] [--json]
-studio share create <id> [--expires-in-hours N] [--label TEXT] [--json]
+studio share create <id> [--kind view|agent] [--expires-in-hours N] [--label TEXT] [--json]
 studio share list <id> [--json]
 studio share revoke <id> <shareId> [--json]
 
@@ -366,6 +366,7 @@ Authenticated users (`admin` or `agent` role) can create read-only share links f
 
 - **Public read-only access**: Anyone with the `<public-origin>/s/<token>` URL can view the artifact without logging in (no account, token, or cookies required). Whiteboards support pan, zoom, and fit without editing; docs stay readable with switchable tabs; HTML-entry types (`page`, `design`, `slides`, `motion`, `design-system`) render inside the sandboxed content origin.
 - **HEAD only**: Share links always reflect the artifact's latest (HEAD) version and poll for updates automatically — historical versions, comments, project metadata, and tokens are never exposed.
+- **Agent pull links**: `studio share create <id> --kind agent` (or `kind="agent"` in `studio_share` / the Share modal's "Agent pull link" type) returns `<public-origin>/api/share/<token>/pull` — a curl-friendly JSON manifest for other agents, no Studio token required. `GET /api/share/<token>/pull` lists every file (path, size, sha256, content type, download URL) plus zip/export links and copy-paste instructions; `GET /api/share/<token>/pull/files/<path>` downloads one file; `GET /api/share/<token>/pull/archive` streams all files as a zip; `GET /api/share/<token>/pull/export/<format>` renders an export (e.g. `md`). All endpoints follow HEAD, so re-fetching the manifest always reflects the latest version. Revocation and expiry work exactly like view links.
 - **Revocation & expiry**: Tokens are 32 random bytes stored only as SHA-256 hashes and shown once at creation. Optional expiry (1–8760 hours) or revoking a link (`studio share revoke <id> <shareId>`, `DELETE /api/artifacts/{id}/shares/{shareId}`, `studio_share(action="revoke")`, or the Share modal) immediately disables access. Soft-deleting an artifact also disables its share links.
 
 ---

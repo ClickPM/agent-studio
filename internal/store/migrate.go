@@ -160,6 +160,8 @@ CREATE TABLE IF NOT EXISTS shares (
 CREATE INDEX IF NOT EXISTS idx_shares_artifact_created ON shares(artifact_id, created_at DESC);
 `
 
+const schemaV4ShareKindDDL = `ALTER TABLE shares ADD COLUMN kind TEXT NOT NULL DEFAULT 'view' CHECK (kind IN ('view','agent'));`
+
 func (s *Store) initOrMigrate(beforeMigrationCommit func(*sql.Tx) error) error {
 	var userVersion int
 	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
@@ -196,6 +198,12 @@ func (s *Store) initOrMigrate(beforeMigrationCommit func(*sql.Tx) error) error {
 
 	if userVersion == 2 {
 		if err := s.migrateV2ToV3(); err != nil {
+			return err
+		}
+		userVersion = 3
+	}
+	if userVersion == 3 {
+		if err := s.migrateV3ToV4(); err != nil {
 			return err
 		}
 	}
@@ -238,6 +246,9 @@ func (s *Store) initFreshV2() error {
 	}
 	if _, err := tx.Exec(schemaV3SharesDDL); err != nil {
 		return fmt.Errorf("store: create v3 shares schema: %w", err)
+	}
+	if _, err := tx.Exec(schemaV4ShareKindDDL); err != nil {
+		return fmt.Errorf("store: create v4 share kind schema: %w", err)
 	}
 	now := formatTime(time.Now().UTC())
 	if _, err := tx.Exec(
@@ -293,6 +304,47 @@ func (s *Store) migrateV2ToV3() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: migrate v2->v3 commit: %w", err)
+	}
+	tx = nil
+	return nil
+}
+
+func (s *Store) migrateV3ToV4() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: begin v3->v4 migration tx: %w", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err := tx.Exec(schemaV4ShareKindDDL); err != nil {
+		return fmt.Errorf("store: migrate v3->v4 add share kind column: %w", err)
+	}
+	fkRows, err := tx.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("store: migrate v3->v4 foreign_key_check: %w", err)
+	}
+	if fkRows.Next() {
+		var tbl, parent string
+		var rowid, fkid any
+		_ = fkRows.Scan(&tbl, &rowid, &parent, &fkid)
+		_ = fkRows.Close()
+		return fmt.Errorf("store: migrate v3->v4 foreign key violation in table %q referencing %q", tbl, parent)
+	}
+	if err := fkRows.Err(); err != nil {
+		_ = fkRows.Close()
+		return fmt.Errorf("store: migrate v3->v4 foreign_key_check: %w", err)
+	}
+	if err := fkRows.Close(); err != nil {
+		return fmt.Errorf("store: migrate v3->v4 close foreign_key_check: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 4`); err != nil {
+		return fmt.Errorf("store: migrate v3->v4 set user_version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: migrate v3->v4 commit: %w", err)
 	}
 	tx = nil
 	return nil

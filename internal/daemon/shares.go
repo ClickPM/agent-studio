@@ -35,6 +35,7 @@ const (
 
 type shareResponse struct {
 	ID        string     `json:"id"`
+	Kind      string     `json:"kind"`
 	Label     string     `json:"label"`
 	TokenHint string     `json:"tokenHint"`
 	CreatedBy string     `json:"createdBy"`
@@ -60,6 +61,7 @@ type publicShareVersion struct {
 func toShareResponse(row store.ShareRow, now time.Time) shareResponse {
 	return shareResponse{
 		ID:        row.ID,
+		Kind:      row.Kind,
 		Label:     row.Label,
 		TokenHint: row.TokenHint,
 		CreatedBy: row.CreatedBy,
@@ -123,6 +125,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ExpiresInHours *int   `json:"expiresInHours"`
 		Label          string `json:"label"`
+		Kind           string `json:"kind"`
 	}
 	if r.Body != nil {
 		limit := s.maxRequestBytes
@@ -152,6 +155,14 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	kind := strings.ToLower(strings.TrimSpace(body.Kind))
+	if kind == "" {
+		kind = store.ShareKindView
+	}
+	if kind != store.ShareKindView && kind != store.ShareKindAgent {
+		writeError(w, http.StatusBadRequest, "invalid_request", `kind must be "view" or "agent"`)
+		return
+	}
 	label := strings.TrimSpace(body.Label)
 	if utf8.RuneCountInString(label) > maxShareLabelRunes {
 		writeError(w, http.StatusBadRequest, "invalid_request",
@@ -180,6 +191,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		CreatedBy:  principal.TokenName,
 		CreatedAt:  now,
 		ExpiresAt:  expiresAt,
+		Kind:       kind,
 	}
 	if err := s.store.CreateShare(r.Context(), row); err != nil {
 		writeServiceError(w, err)
@@ -205,9 +217,13 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	})
 
 	origin := strings.TrimRight(s.URL(), "/")
+	shareURL := origin + "/s/" + rawToken
+	if kind == store.ShareKindAgent {
+		shareURL = s.sharePullBaseURL(rawToken)
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"share": toShareResponse(row, now),
-		"url":   origin + "/s/" + rawToken,
+		"url":   shareURL,
 	})
 }
 
@@ -277,7 +293,10 @@ func (s *Server) revokeShare(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) resolvePublicShare(w http.ResponseWriter, r *http.Request) (*store.ShareRow, *types.Artifact, bool) {
+// resolvePublicShare resolves the share token in the URL. A token of a
+// different kind than required produces the exact same 404 as an invalid token
+// so kinds cannot be probed.
+func (s *Server) resolvePublicShare(w http.ResponseWriter, r *http.Request, requiredKind string) (*store.ShareRow, *types.Artifact, bool) {
 	setPublicShareHeaders(w)
 	rawToken := strings.TrimSpace(chi.URLParam(r, "token"))
 	if rawToken == "" {
@@ -291,6 +310,10 @@ func (s *Server) resolvePublicShare(w http.ResponseWriter, r *http.Request) (*st
 			return nil, nil, false
 		}
 		writeServiceError(w, err)
+		return nil, nil, false
+	}
+	if share.Kind != requiredKind {
+		writeInvalidShare(w, r)
 		return nil, nil, false
 	}
 	return share, artifact, true
@@ -341,7 +364,7 @@ func (s *Server) shareHTMLEntryPath(ctx context.Context, artifact *types.Artifac
 }
 
 func (s *Server) getSharedArtifact(w http.ResponseWriter, r *http.Request) {
-	_, artifact, ok := s.resolvePublicShare(w, r)
+	_, artifact, ok := s.resolvePublicShare(w, r, store.ShareKindView)
 	if !ok {
 		return
 	}
@@ -390,7 +413,7 @@ func (s *Server) getSharedArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listSharedFiles(w http.ResponseWriter, r *http.Request) {
-	_, artifact, ok := s.resolvePublicShare(w, r)
+	_, artifact, ok := s.resolvePublicShare(w, r, store.ShareKindView)
 	if !ok {
 		return
 	}
@@ -406,7 +429,7 @@ func (s *Server) listSharedFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getSharedFile(w http.ResponseWriter, r *http.Request) {
-	_, artifact, ok := s.resolvePublicShare(w, r)
+	_, artifact, ok := s.resolvePublicShare(w, r, store.ShareKindView)
 	if !ok {
 		return
 	}
@@ -435,7 +458,7 @@ func (s *Server) getSharedFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getSharedData(w http.ResponseWriter, r *http.Request) {
-	_, artifact, ok := s.resolvePublicShare(w, r)
+	_, artifact, ok := s.resolvePublicShare(w, r, store.ShareKindView)
 	if !ok {
 		return
 	}

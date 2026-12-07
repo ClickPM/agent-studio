@@ -136,7 +136,7 @@ for readme in README.md README.zh-CN.md; do
   for needle in "studio serve" "--mode remote" "--public-url" "--content-url" "studio mcp" "studio token create" "studio_quickstart" "studio_publish" "base_version" "claude mcp add" "mcp_servers" "mcpServers" "docs/deploy/remote.md" "STUDIO_TOKEN"; do
     grep -qF -- "$needle" "$F" || acc_fail "$readme does not mention $needle"
   done
-  if grep -nE 'ArtifactData|ArtifactComments|\bArtifact\(|rootDir|/files/' "$F"; then acc_fail "$readme still documents the v1 surface"; fi
+  if grep -nE 'ArtifactData|ArtifactComments|\bArtifact\(|rootDir|/files/' "$F" | grep -v 'pull/files'; then acc_fail "$readme still documents the v1 surface"; fi
 done
 acc_pass "README.md and README.zh-CN.md document local/remote setup, agent configs and the studio_* workflow"
 

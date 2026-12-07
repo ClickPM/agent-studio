@@ -13,6 +13,12 @@ import (
 	"github.com/agent-studio/studio/internal/types"
 )
 
+// Share kinds supported by the shares table.
+const (
+	ShareKindView  = "view"
+	ShareKindAgent = "agent"
+)
+
 // ShareRow is a database row from the shares table.
 type ShareRow struct {
 	ID         string
@@ -24,6 +30,7 @@ type ShareRow struct {
 	CreatedAt  time.Time
 	ExpiresAt  *time.Time
 	RevokedAt  *time.Time
+	Kind       string
 }
 
 // IsActive reports whether the share is neither revoked nor expired at now.
@@ -51,6 +58,9 @@ func (s *Store) CreateShare(ctx context.Context, row ShareRow) error {
 	if strings.TrimSpace(row.TokenHash) == "" {
 		return errors.New("store: share token_hash is required")
 	}
+	if strings.TrimSpace(row.Kind) == "" {
+		row.Kind = ShareKindView
+	}
 	var expiresAt, revokedAt any
 	if row.ExpiresAt != nil {
 		expiresAt = formatTime(*row.ExpiresAt)
@@ -59,9 +69,9 @@ func (s *Store) CreateShare(ctx context.Context, row ShareRow) error {
 		revokedAt = formatTime(*row.RevokedAt)
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO shares (id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		row.ID, row.ArtifactID, row.TokenHash, row.TokenHint, row.Label, row.CreatedBy, formatTime(row.CreatedAt), expiresAt, revokedAt,
+		`INSERT INTO shares (id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at, kind)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		row.ID, row.ArtifactID, row.TokenHash, row.TokenHint, row.Label, row.CreatedBy, formatTime(row.CreatedAt), expiresAt, revokedAt, row.Kind,
 	)
 	if err != nil {
 		return fmt.Errorf("store: create share: %w", err)
@@ -75,7 +85,7 @@ func (s *Store) ListShares(ctx context.Context, artifactID string) ([]ShareRow, 
 		ctx = context.Background()
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at
+		`SELECT id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at, kind
 		 FROM shares WHERE artifact_id = ?
 		 ORDER BY created_at DESC, id ASC`, artifactID)
 	if err != nil {
@@ -99,7 +109,7 @@ func (s *Store) GetShareByID(ctx context.Context, artifactID, shareID string) (*
 		ctx = context.Background()
 	}
 	sr, err := scanShareRow(s.db.QueryRowContext(ctx,
-		`SELECT id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at
+		`SELECT id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at, kind
 		 FROM shares WHERE artifact_id = ? AND id = ?`, artifactID, shareID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("store: share %q: %w", shareID, os.ErrNotExist)
@@ -123,7 +133,7 @@ func (s *Store) RevokeShare(ctx context.Context, artifactID, shareID string, at 
 	newlyRevoked := false
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		sr, err := scanShareRow(tx.QueryRowContext(ctx,
-			`SELECT id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at
+			`SELECT id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at, kind
 			 FROM shares WHERE artifact_id = ? AND id = ?`, artifactID, shareID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("store: share %q: %w", shareID, os.ErrNotExist)
@@ -165,7 +175,7 @@ func (s *Store) ResolveShareByTokenHash(ctx context.Context, tokenHash string, n
 		now = time.Now().UTC()
 	}
 	sr, err := scanShareRow(s.db.QueryRowContext(ctx,
-		`SELECT id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at
+		`SELECT id, artifact_id, token_hash, token_hint, label, created_by, created_at, expires_at, revoked_at, kind
 		 FROM shares WHERE token_hash = ?`, tokenHash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, os.ErrNotExist
@@ -195,7 +205,7 @@ func scanShareRow(row rowScanner) (ShareRow, error) {
 	var expiresStr, revokedStr sql.NullString
 	if err := row.Scan(
 		&sr.ID, &sr.ArtifactID, &sr.TokenHash, &sr.TokenHint, &sr.Label,
-		&sr.CreatedBy, &createdStr, &expiresStr, &revokedStr,
+		&sr.CreatedBy, &createdStr, &expiresStr, &revokedStr, &sr.Kind,
 	); err != nil {
 		return ShareRow{}, err
 	}

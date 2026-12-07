@@ -776,7 +776,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			name:        "studio_share",
-			description: "Create, list, or revoke read-only share links for an artifact; anyone with the URL can view the artifact read-only without logging in; revoke to disable.",
+			description: "Create, list, or revoke share links for an artifact. kind=view (default) creates a read-only page for people; kind=agent creates a pull manifest URL another agent can download files and exports from. Revoke to disable.",
 			schema: `{
   "type": "object",
   "additionalProperties": false,
@@ -805,6 +805,11 @@ func mcpToolDefs() []mcpToolDef {
       "type": "string",
       "maxLength": 80,
       "description": "Optional short label for the share link, up to 80 characters (create only)."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["view", "agent"],
+      "description": "Share kind (create only): view = read-only page for people (default); agent = JSON pull manifest other agents can download files and exports from."
     },
     "agent": {
       "type": "string",

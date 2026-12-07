@@ -9,7 +9,7 @@ H="$ACC_TMP/home"
 acc_start_daemon "$H"
 DB_HOME="$H"
 
-assert_eq "$(db 'PRAGMA user_version;')" "3" "schema user_version"
+assert_eq "$(db 'PRAGMA user_version;')" "4" "schema user_version"
 assert_eq "$(db "SELECT count(*) FROM projects WHERE slug = 'default';")" "1" "default project exists"
 acc_pass "fresh home has schema v2 and the default project"
 
@@ -213,7 +213,7 @@ printf 'colon' >"$LH/artifacts/$L_DESIGN/project/odd:name.txt"
 
 acc_start_daemon "$LH"
 DB_HOME="$LH"
-assert_eq "$(db 'PRAGMA user_version;')" "3" "migrated schema version"
+assert_eq "$(db 'PRAGMA user_version;')" "4" "migrated schema version"
 ls "$LH"/backups/studio-v1-*.db >/dev/null 2>&1 || acc_fail "no pre-migration backup"
 [ "$(sqlite3 -readonly "$(ls "$LH"/backups/studio-v1-*.db | head -n1)" 'SELECT count(*) FROM artifacts;')" = "4" ] || acc_fail "backup does not contain the legacy rows"
 REPORT="$LH/migrations/v2-report.json"

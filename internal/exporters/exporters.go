@@ -235,14 +235,15 @@ func defaultFilename(req ExportRequest, ext string) string {
 	if name == "" {
 		name = "artifact"
 	}
-	name = sanitizeFilename(name)
+	name = SanitizeFilename(name)
 	if req.Title != "" {
-		name = sanitizeFilename(req.Title)
+		name = SanitizeFilename(req.Title)
 	}
 	return name + "." + ext
 }
 
-func sanitizeFilename(s string) string {
+// SanitizeFilename normalizes a title into a safe single-file filename component.
+func SanitizeFilename(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return "artifact"

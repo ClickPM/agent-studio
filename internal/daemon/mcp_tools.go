@@ -1783,7 +1783,7 @@ func (s *Server) mcpShare(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 
 	switch action {
 	case "create":
-		if err := rejectUnknownKeys(args, "action", "artifact_id", "expires_in_hours", "label", "agent"); err != nil {
+		if err := rejectUnknownKeys(args, "action", "artifact_id", "expires_in_hours", "label", "kind", "agent"); err != nil {
 			return mcpInvalidParams("%v", err), nil
 		}
 		expiresInHours, err := optInt(args, "expires_in_hours", minShareExpiryHours, maxShareExpiryHours)
@@ -1794,12 +1794,22 @@ func (s *Server) mcpShare(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 		if err != nil {
 			return mcpInvalidParams("%v", err), nil
 		}
+		kind, hasKind, err := optString(args, "kind")
+		if err != nil {
+			return mcpInvalidParams("%v", err), nil
+		}
+		if hasKind && kind != "view" && kind != "agent" {
+			return mcpInvalidParams("kind must be %q or %q", "view", "agent"), nil
+		}
 		payload := map[string]any{}
 		if expiresInHours != nil {
 			payload["expiresInHours"] = *expiresInHours
 		}
 		if hasLabel {
 			payload["label"] = label
+		}
+		if hasKind {
+			payload["kind"] = kind
 		}
 		status, body, err := s.invokeAPIHandler(ctx, s.createShare, http.MethodPost,
 			"/api/artifacts/"+url.PathEscape(artifactID)+"/shares",

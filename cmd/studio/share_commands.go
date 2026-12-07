@@ -16,6 +16,7 @@ func newShareCommand(options *globalOptions) *cobra.Command {
 
 	var expiresInHours int
 	var label string
+	var kind string
 	createCmd := &cobra.Command{
 		Use:   "create <id>",
 		Short: "Create a read-only share link for an artifact",
@@ -26,7 +27,7 @@ func newShareCommand(options *globalOptions) *cobra.Command {
 				expPtr = &expiresInHours
 			}
 			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {
-				result, err := c.CreateShare(ctx, args[0], expPtr, label)
+				result, err := c.CreateShare(ctx, args[0], expPtr, label, kind)
 				if err != nil {
 					return err
 				}
@@ -43,6 +44,7 @@ func newShareCommand(options *globalOptions) *cobra.Command {
 	}
 	createCmd.Flags().IntVar(&expiresInHours, "expires-in-hours", 0, "optional expiry duration in hours (1..8760)")
 	createCmd.Flags().StringVar(&label, "label", "", "optional label (up to 80 characters)")
+	createCmd.Flags().StringVar(&kind, "kind", "", "share kind: view (default) or agent")
 
 	listCmd := &cobra.Command{
 		Use:   "list <id>",
@@ -71,7 +73,8 @@ func newShareCommand(options *globalOptions) *cobra.Command {
 					if active {
 						status = "active"
 					}
-					fmt.Fprintf(cmd.OutOrStdout(), "%s\t...%s\t%s\t%s\n", id, hint, status, lbl)
+					kindVal, _ := s["kind"].(string)
+					fmt.Fprintf(cmd.OutOrStdout(), "%s\t...%s\t%s\t%s\t%s\n", id, hint, status, kindVal, lbl)
 				}
 				return nil
 			})

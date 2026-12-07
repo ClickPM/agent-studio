@@ -1095,7 +1095,7 @@ func TestMigrateV2ToV3SharesTable(t *testing.T) {
 	}
 
 	// Shares table exists with all required columns and works for inserts.
-	for _, col := range []string{"id", "artifact_id", "token_hash", "token_hint", "label", "created_by", "created_at", "expires_at", "revoked_at"} {
+	for _, col := range []string{"id", "artifact_id", "token_hash", "token_hint", "label", "created_by", "created_at", "expires_at", "revoked_at", "kind"} {
 		has, err := s.tableHasColumn("shares", col)
 		if err != nil {
 			t.Fatal(err)
@@ -1131,5 +1131,85 @@ func TestMigrateV2ToV3SharesTable(t *testing.T) {
 	shares, err := s2.ListShares(context.Background(), "art-v2")
 	if err != nil || len(shares) != 1 || shares[0].ID != "share-1" {
 		t.Fatalf("ListShares after reopen = %+v, err=%v", shares, err)
+	}
+	if shares[0].Kind != ShareKindView {
+		t.Fatalf("share kind after v2->v4 migration = %q, want %q", shares[0].Kind, ShareKindView)
+	}
+}
+
+func TestMigrateV3ToV4ShareKindColumn(t *testing.T) {
+	home := t.TempDir()
+	dbPath := filepath.Join(home, "studio.db")
+	v3DB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v3DB.Exec(schemaV2DDL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v3DB.Exec(schemaV3SharesDDL); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := v3DB.Exec(
+		`INSERT INTO projects (id, slug, name, description, design_system_id, created_by, created_at, updated_at)
+		 VALUES ('p1', 'default', 'Default', '', NULL, 'system', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v3DB.Exec(
+		`INSERT INTO artifacts (id, project_id, type, title, current_version, materialized_version, created_by, created_at, updated_at)
+		 VALUES ('art-v3', 'p1', 'whiteboard', 'V3 Board', 1, 1, 'admin', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("v3-token"))
+	if _, err := v3DB.Exec(
+		`INSERT INTO shares (id, artifact_id, token_hash, token_hint, label, created_by, created_at)
+		 VALUES ('share-v3', 'art-v3', ?, 'oken', 'Legacy', 'admin', ?)`,
+		hex.EncodeToString(sum[:]), now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v3DB.Exec(`PRAGMA user_version = 3`); err != nil {
+		t.Fatal(err)
+	}
+	if err := v3DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := New(home)
+	if err != nil {
+		t.Fatalf("migrate v3->v4 failed: %v", err)
+	}
+	defer s.Close()
+
+	var uv int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil {
+		t.Fatal(err)
+	}
+	if uv != 4 {
+		t.Fatalf("user_version after v3->v4 migration = %d, want 4", uv)
+	}
+
+	shares, err := s.ListShares(context.Background(), "art-v3")
+	if err != nil || len(shares) != 1 {
+		t.Fatalf("ListShares after v3->v4 migration = %+v, err=%v", shares, err)
+	}
+	if shares[0].Kind != ShareKindView {
+		t.Fatalf("pre-migration share kind = %q, want default %q", shares[0].Kind, ShareKindView)
+	}
+
+	// The CHECK constraint rejects kinds outside the closed vocabulary.
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(
+		`INSERT INTO shares (id, artifact_id, token_hash, token_hint, label, created_by, created_at, kind)
+		 VALUES ('share-bogus', 'art-v3', 'x', 'x', '', 'admin', ?, 'bogus')`, now,
+	); err == nil {
+		t.Fatal("expected CHECK constraint to reject kind 'bogus'")
 	}
 }

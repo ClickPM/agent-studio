@@ -275,7 +275,7 @@ Agent 初始化 MCP 会话时，服务端会通过 `initialize.result.instructio
 | `studio_comments` | 管理带锚点的评审批注（`list`、`add`、`reply`、`resolve`、`pending`） |
 | `studio_project` | 列出、创建或更新项目（支持设置或清除项目默认 `design_system_id`） |
 | `studio_design_system` | 查询 DS 状态（`status`）、生成 CSS/`DESIGN.md`（`generate`）、安装/同步 DS（`install`）或从网页提取 Token（`taste`） |
-| `studio_share` | 为产物的最新（HEAD）版本创建、列出或撤销只读分享链接（`create`、`list`、`revoke`） |
+| `studio_share` | 为产物的最新（HEAD）版本创建、列出或撤销分享链接（`create`、`list`、`revoke`）；`kind` 可选人类查看页面或 agent 拉取清单 |
 
 ---
 
@@ -327,7 +327,7 @@ studio open <id> [--prefer-embedded] [--json]
 studio check <id> [--version N] [--json]
 studio history <id> [--limit N] [--before N] [--from A --to B] [--json]
 studio rollback <id> <version> [--base-version N] [--message MSG] [--json]
-studio share create <id> [--expires-in-hours N] [--label TEXT] [--json]
+studio share create <id> [--kind view|agent] [--expires-in-hours N] [--label TEXT] [--json]
 studio share list <id> [--json]
 studio share revoke <id> <shareId> [--json]
 
@@ -366,6 +366,7 @@ studio version
 
 - **免登录只读访问**：拿到 `<public-origin>/s/<token>` 链接的任何人都可以无需登录直接只读查看产物（不依赖也不设置 Cookie）。白板支持平移、缩放与适配视口但禁止修改；文档支持切换标签页只读浏览；带 HTML 入口的类型（`page`、`design`、`slides`、`motion`、`design-system`）通过沙箱化的内容源 iframe 渲染预览。
 - **仅展示最新（HEAD）版本**：分享链接始终指向产物的当前最新版本并自动轮询刷新，绝不暴露历史版本、评审批注、项目元数据或认证 Token。
+- **Agent 拉取链接**：`studio share create <id> --kind agent`（或 `studio_share` 中的 `kind="agent"`、Share 弹窗中的 "Agent pull link" 类型）会返回 `<public-origin>/api/share/<token>/pull` —— 一个面向其他 agent 的 curl 友好 JSON 清单，无需 Studio Token。`GET /api/share/<token>/pull` 列出全部文件（路径、大小、sha256、内容类型、下载 URL）以及 zip / 导出链接和可直接复制的使用说明；`GET /api/share/<token>/pull/files/<path>` 下载单个文件；`GET /api/share/<token>/pull/archive` 将全部文件打包为 zip 流式下载；`GET /api/share/<token>/pull/export/<format>` 渲染导出产物（如 `md`）。所有端点始终跟随 HEAD 版本，重新获取清单即可拿到最新内容。撤销与过期规则与查看链接完全一致。
 - **随时撤销与过期控制**：分享 Token 为 32 字节随机值，数据库仅保存其 SHA-256 哈希，明文 URL 仅在创建时展示一次。可设置 1–8760 小时有效期，也可随时通过 Share 弹窗、`studio share revoke <id> <shareId>`、`DELETE /api/artifacts/{id}/shares/{shareId}` 或 `studio_share(action="revoke")` 立即撤销；软删除产物也会使该产物的分享链接失效。
 
 ---

@@ -5,6 +5,7 @@ import type { ArtifactRecord } from '../editors/types';
 import { Badge, Button, Field, Modal, Spinner, formatRelativeDate } from './ui';
 
 type ExpiryChoice = 'never' | '24' | '168' | '720';
+type KindChoice = 'view' | 'agent';
 
 function shareStatus(share: ShareRecord): { label: string; tone: 'success' | 'danger' | 'warning' } {
   if (share.active) return { label: 'Active', tone: 'success' };
@@ -31,8 +32,10 @@ export function ShareModal({
   const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [expiry, setExpiry] = useState<ExpiryChoice>('never');
+  const [kind, setKind] = useState<KindChoice>('view');
   const [label, setLabel] = useState('');
   const [createdUrl, setCreatedUrl] = useState<string | null>(null);
+  const [createdKind, setCreatedKind] = useState<KindChoice>('view');
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,11 +62,13 @@ export function ShareModal({
     setError(null);
     setCopied(false);
     try {
-      const input: { expiresInHours?: number; label?: string } = {};
+      const input: { expiresInHours?: number; label?: string; kind?: 'view' | 'agent' } = {};
       if (expiry !== 'never') input.expiresInHours = Number(expiry);
       if (label.trim()) input.label = label.trim();
+      if (kind === 'agent') input.kind = 'agent';
       const res = await studioClient.createShare(artifact.id, input);
       setCreatedUrl(res.url);
+      setCreatedKind(res.share.kind ?? 'view');
       setLabel('');
       setShares((current) => [res.share, ...current]);
     } catch (cause) {
@@ -108,12 +113,22 @@ export function ShareModal({
   return (
     <Modal
       title={`Share ${artifact.title}`}
-      description="Anyone with a link can view the latest version read-only without logging in."
+      description="View links open a read-only page without logging in. Agent pull links return a JSON manifest another agent can download files and exports from."
       onClose={onClose}
       className="share-modal"
     >
       <form onSubmit={(event) => void handleCreate(event)} className="modal-form">
         <div className="form-grid-two">
+          <Field label="Type">
+            <select
+              aria-label="Share type"
+              value={kind}
+              onChange={(event) => setKind(event.target.value as KindChoice)}
+            >
+              <option value="view">View link (people)</option>
+              <option value="agent">Agent pull link</option>
+            </select>
+          </Field>
           <Field label="Expiry">
             <select
               aria-label="Share expiry"
@@ -150,8 +165,13 @@ export function ShareModal({
       {createdUrl ? (
         <div className="share-created-box" role="status" data-testid="share-created-url">
           <div className="share-created-meta">
-            <strong>New share link (shown once)</strong>
+            <strong>{createdKind === 'agent' ? 'New agent pull link (shown once)' : 'New share link (shown once)'}</strong>
             <code>{createdUrl}</code>
+            {createdKind === 'agent' ? (
+              <span className="share-created-hint">
+                Give this URL to a colleague's agent; fetching it returns download links for files, a zip archive and exports.
+              </span>
+            ) : null}
           </div>
           <Button variant="secondary" size="sm" onClick={() => void handleCopy()}>
             {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
@@ -179,6 +199,7 @@ export function ShareModal({
                     <div className="share-row-title">
                       <strong>{share.label || 'Untitled link'}</strong>
                       <code>…{share.tokenHint}</code>
+                      <Badge tone="neutral">{share.kind === 'agent' ? 'Agent' : 'View'}</Badge>
                       <Badge tone={status.tone}>{status.label}</Badge>
                     </div>
                     <div className="share-row-meta">

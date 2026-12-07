@@ -24,7 +24,7 @@ const mcpInstructions = `Agent Studio hosts versioned design artifacts (design, 
 4. Every write returns check diagnostics; fix errors before telling the user you are done.
 5. The canvas opens or follows automatically. If presented.mode is "none", give the user viewUrl.
 6. Each write is an immutable version with you as author; studio_history and studio_rollback recover earlier states.
-7. Share read-only HEAD links with studio_share(action="create"|"list"|"revoke", artifact_id).
+7. Share read-only HEAD links with studio_share(action="create"|"list"|"revoke", artifact_id); kind="agent" returns a pull URL another agent can download files and exports from.
 Binary or large files: studio_upload then reference {path, blob}.`
 
 type mcpPreferEmbeddedKey struct{}

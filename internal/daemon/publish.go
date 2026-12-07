@@ -594,6 +594,30 @@ func (s *Server) diffArtifact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, diff)
 }
 
+// rawRelPathAfter extracts and validates the escaped relative file path that
+// follows marker in the request URL. Encoded separators and NUL are rejected so
+// a colliding or traversing path cannot smuggle past manifest validation.
+func rawRelPathAfter(r *http.Request, marker string) (string, error) {
+	rawURLPath := r.URL.RawPath
+	if rawURLPath == "" {
+		rawURLPath = r.URL.Path
+	}
+	idx := strings.Index(rawURLPath, marker)
+	if idx < 0 {
+		return "", errors.New("missing raw file path")
+	}
+	rawRel := rawURLPath[idx+len(marker):]
+	lowerRaw := strings.ToLower(rawRel)
+	if rawRel == "" || strings.Contains(lowerRaw, "%2f") || strings.Contains(lowerRaw, "%5c") || strings.Contains(lowerRaw, "%00") {
+		return "", errors.New("unsafe file path")
+	}
+	relPath, err := url.PathUnescape(rawRel)
+	if err != nil {
+		return "", errors.New("invalid path encoding")
+	}
+	return relPath, nil
+}
+
 func (s *Server) getRawFile(w http.ResponseWriter, r *http.Request) {
 	artifact, err := s.artifact(chi.URLParam(r, "id"))
 	if err != nil {
@@ -606,25 +630,9 @@ func (s *Server) getRawFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawURLPath := r.URL.RawPath
-	if rawURLPath == "" {
-		rawURLPath = r.URL.Path
-	}
-	marker := "/raw/"
-	idx := strings.Index(rawURLPath, marker)
-	if idx < 0 {
-		writeError(w, http.StatusBadRequest, "unsafe_path", "missing raw file path")
-		return
-	}
-	rawRel := rawURLPath[idx+len(marker):]
-	lowerRaw := strings.ToLower(rawRel)
-	if rawRel == "" || strings.Contains(lowerRaw, "%2f") || strings.Contains(lowerRaw, "%5c") || strings.Contains(lowerRaw, "%00") {
-		writeError(w, http.StatusBadRequest, "unsafe_path", "unsafe file path")
-		return
-	}
-	relPath, err := url.PathUnescape(rawRel)
+	relPath, err := rawRelPathAfter(r, "/raw/")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "unsafe_path", "invalid path encoding")
+		writeError(w, http.StatusBadRequest, "unsafe_path", err.Error())
 		return
 	}
 	data, meta, err := s.versioning.ReadFile(r.Context(), artifact.ID, version, relPath)

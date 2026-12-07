@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,47 +205,17 @@ func (s *Server) exportArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "format is required")
 		return
 	}
-	workDir, err := s.versioning.EnsureMaterialized(r.Context(), artifact.ID)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
 	exportDir := filepath.Join(s.homeDir, "exports", artifact.ID)
-	if err := os.MkdirAll(exportDir, 0o755); err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	viewPath := defaultViewPath(artifact)
-	exportRoot := workDir
-	if artifact.Type == types.TypeSheets && (body.Format == "xlsx" || body.Format == "csv") {
-		var cleanup func()
-		exportRoot, cleanup, err = compatibleSheetRoot(workDir)
-		if err != nil {
-			writeServiceError(w, err)
-			return
-		}
-		defer cleanup()
-	}
-	if artifact.Type == types.TypeDocs && (body.Format == "md" || body.Format == "html" || body.Format == "docx") {
-		var cleanup func()
-		exportRoot, cleanup, err = compatibleDocsRoot(workDir)
-		if err != nil {
-			writeServiceError(w, err)
-			return
-		}
-		defer cleanup()
-	}
-	targetURL, err := s.internalContentURL(artifact.ID, artifact.CurrentVersion, viewPath, body.Theme)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	result, err := s.exporter.Export(r.Context(), exporters.ExportRequest{
-		ArtifactType: artifact.Type, Format: body.Format, RootDir: exportRoot,
-		OutputDir: exportDir, OutputPath: body.OutputPath, Title: artifact.Title,
-		TargetURL: targetURL,
-		Width:     body.Width, Height: body.Height, Theme: body.Theme, Landscape: body.Landscape,
-		FPS: body.FPS, DurationSec: body.DurationSec, SheetName: body.SheetName,
+	result, err := s.runArtifactExport(r.Context(), artifact, exportDir, exportOptions{
+		Format:      body.Format,
+		OutputPath:  body.OutputPath,
+		Width:       body.Width,
+		Height:      body.Height,
+		Theme:       body.Theme,
+		Landscape:   body.Landscape,
+		FPS:         body.FPS,
+		DurationSec: body.DurationSec,
+		SheetName:   body.SheetName,
 	})
 	if err != nil {
 		writeBrowserError(w, err)
@@ -259,6 +230,60 @@ func (s *Server) exportArtifact(w http.ResponseWriter, r *http.Request) {
 		"path": result.Path, "format": result.Format, "mimeType": result.MIMEType,
 		"size":        result.Size,
 		"downloadUrl": s.signedDownloadURL(artifact.ID, downloadName),
+	})
+}
+
+// exportOptions carries the optional rendering/export knobs shared by the
+// authenticated export endpoint and the public agent pull export endpoint.
+type exportOptions struct {
+	Format      string
+	OutputPath  string
+	Width       int
+	Height      int
+	Theme       string
+	Landscape   bool
+	FPS         int
+	DurationSec float64
+	SheetName   string
+}
+
+// runArtifactExport materializes the artifact's HEAD version, applies the
+// sheets/docs compatibility shims, and runs the export into outputDir.
+func (s *Server) runArtifactExport(ctx context.Context, artifact *types.Artifact, outputDir string, opts exportOptions) (*exporters.ExportResult, error) {
+	workDir, err := s.versioning.EnsureMaterialized(ctx, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return nil, err
+	}
+	exportRoot := workDir
+	if artifact.Type == types.TypeSheets && (opts.Format == "xlsx" || opts.Format == "csv") {
+		var cleanup func()
+		exportRoot, cleanup, err = compatibleSheetRoot(workDir)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+	}
+	if artifact.Type == types.TypeDocs && (opts.Format == "md" || opts.Format == "html" || opts.Format == "docx") {
+		var cleanup func()
+		exportRoot, cleanup, err = compatibleDocsRoot(workDir)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+	}
+	targetURL, err := s.internalContentURL(artifact.ID, artifact.CurrentVersion, defaultViewPath(artifact), opts.Theme)
+	if err != nil {
+		return nil, err
+	}
+	return s.exporter.Export(ctx, exporters.ExportRequest{
+		ArtifactType: artifact.Type, Format: opts.Format, RootDir: exportRoot,
+		OutputDir: outputDir, OutputPath: opts.OutputPath, Title: artifact.Title,
+		TargetURL: targetURL,
+		Width:     opts.Width, Height: opts.Height, Theme: opts.Theme, Landscape: opts.Landscape,
+		FPS: opts.FPS, DurationSec: opts.DurationSec, SheetName: opts.SheetName,
 	})
 }
 
