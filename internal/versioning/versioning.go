@@ -213,7 +213,13 @@ type Service struct {
 
 	locksMu sync.Mutex
 	locks   map[string]*artifactLock
+
+	gcMu sync.RWMutex
 }
+
+// testHookBeforeCommitTx, when non-nil, is invoked in commitLocked right
+// before the commit transaction starts, while the GC read-lock is held.
+var testHookBeforeCommitTx func()
 
 // New creates a Service backed by cfg.Store and cfg.Blobs.
 func New(cfg Config) (*Service, error) {
@@ -251,6 +257,48 @@ func (s *Service) SetOnCommit(fn OnCommitFunc) {
 
 // Blobs returns the underlying content-addressed blob store.
 func (s *Service) Blobs() *blobstore.Store { return s.blobs }
+
+// DeleteUnreferencedBlob removes the blobs row and file for sha when no version references it.
+// It excludes in-flight commits, so a commit that dedups onto sha either lands first (blob kept) or sees it missing.
+func (s *Service) DeleteUnreferencedBlob(ctx context.Context, sha string) (freed int64, deleted bool, err error) {
+	s.gcMu.Lock()
+	defer s.gcMu.Unlock()
+
+	rowDeleted, err := s.store.DeleteUnreferencedBlob(ctx, sha)
+	if err != nil {
+		return 0, false, err
+	}
+	if !rowDeleted {
+		return 0, false, nil
+	}
+	freed, err = s.blobs.Delete(sha)
+	if err != nil {
+		return 0, false, err
+	}
+	return freed, true, nil
+}
+
+// DeleteUntrackedBlobFile removes the on-disk blob for sha when neither a blobs row nor a version_files row tracks it.
+func (s *Service) DeleteUntrackedBlobFile(ctx context.Context, sha string) (freed int64, deleted bool, err error) {
+	s.gcMu.Lock()
+	defer s.gcMu.Unlock()
+
+	tracked, err := s.store.HasBlobRow(ctx, sha)
+	if err != nil {
+		return 0, false, err
+	}
+	if tracked {
+		return 0, false, nil
+	}
+	if !s.blobs.Has(sha) {
+		return 0, false, nil
+	}
+	freed, err = s.blobs.Delete(sha)
+	if err != nil {
+		return 0, false, err
+	}
+	return freed, true, nil
+}
 
 func (s *Service) lockArtifact(id string) func() {
 	s.locksMu.Lock()
@@ -393,6 +441,19 @@ func (s *Service) commitLocked(ctx context.Context, req CommitRequest) (*CommitR
 		}
 	}
 
+	// Hold the GC read-lock from the blob PutBytes/Stat pre-pass through the
+	// commit transaction, so GC cannot delete a blob this commit dedups onto
+	// or re-tracks. Released right after WithTx returns, before materialization.
+	s.gcMu.RLock()
+	holdingGC := true
+	releaseGC := func() {
+		if holdingGC {
+			holdingGC = false
+			s.gcMu.RUnlock()
+		}
+	}
+	defer releaseGC()
+
 	blobsToEnsure := make(map[string]int64)
 	for _, ch := range req.Changes {
 		if err := ValidatePath(ch.Path); err != nil {
@@ -508,8 +569,12 @@ func (s *Service) commitLocked(ctx context.Context, req CommitRequest) (*CommitR
 		restoredFromVal = *req.RestoredFrom
 	}
 
+	if testHookBeforeCommitTx != nil {
+		testHookBeforeCommitTx()
+	}
+
 	var updatedArtifact *types.Artifact
-	if err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+	txErr := s.store.WithTx(ctx, func(tx *sql.Tx) error {
 		for sha, size := range blobsToEnsure {
 			if err := s.store.EnsureBlobTx(ctx, tx, sha, size, now); err != nil {
 				return err
@@ -576,8 +641,10 @@ func (s *Service) commitLocked(ctx context.Context, req CommitRequest) (*CommitR
 		var err error
 		updatedArtifact, err = s.store.GetTx(ctx, tx, req.ArtifactID)
 		return err
-	}); err != nil {
-		return nil, err
+	})
+	releaseGC()
+	if txErr != nil {
+		return nil, txErr
 	}
 
 	// Materialize the committed version to <home>/artifacts/<id>/.

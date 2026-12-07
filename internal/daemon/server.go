@@ -60,6 +60,7 @@ type Config struct {
 	MaxBlobBytes    int64              // maximum size of a single blob (default blobstore.DefaultMaxSize)
 	MaxRequestBytes int64              // maximum JSON request body bytes (default DefaultMaxRequestBytes)
 	IdleTimeout     time.Duration      // optional clean idle exit duration (0 disables)
+	GCInterval      time.Duration      // optional background GC interval (defaults to 6h)
 	Now             func() time.Time
 	Browser         Browser
 	BrowserFactory  func(context.Context) (Browser, error)
@@ -72,7 +73,12 @@ type Server struct {
 	mode            string
 	maxRequestBytes int64
 	idleTimeout     time.Duration
+	gcInterval      time.Duration
+	now             func() time.Time
 	lastActivity    atomic.Int64
+	gcMu            sync.Mutex
+	shutdownCh      chan struct{}
+	shutdownOnce    sync.Once
 	homeLock        *homeLock
 	store           *store.Store
 	blobs           *blobstore.Store
@@ -264,6 +270,9 @@ func New(cfg Config) (*Server, error) {
 		mode:            mode,
 		maxRequestBytes: maxRequestBytes,
 		idleTimeout:     cfg.IdleTimeout,
+		gcInterval:      cfg.GCInterval,
+		now:             cfg.Now,
+		shutdownCh:      make(chan struct{}),
 		addr:            addr,
 		homeLock:        lock,
 		store:           index,
@@ -415,6 +424,21 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
+func (s *Server) nowTime() time.Time {
+	if s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Server) requestShutdown() {
+	s.shutdownOnce.Do(func() {
+		if s.shutdownCh != nil {
+			close(s.shutdownCh)
+		}
+	})
+}
+
 func (s *Server) touchActivity() {
 	s.lastActivity.Store(time.Now().UnixNano())
 }
@@ -514,6 +538,39 @@ func (s *Server) Start(ctx context.Context) error {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
+	var shutdownRequested atomic.Bool
+	go func() {
+		select {
+		case <-runCtx.Done():
+			return
+		case <-s.shutdownCh:
+			shutdownRequested.Store(true)
+			cancelRun()
+		}
+	}()
+
+	gcInterval := s.gcInterval
+	if gcInterval <= 0 {
+		gcInterval = DefaultGCInterval
+	}
+	go func() {
+		ticker := time.NewTicker(gcInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				res, err := s.RunGC(runCtx, DefaultGCPurgeAfter, DefaultGCBlobGrace)
+				if err != nil && !errors.Is(err, context.Canceled) {
+					log.Printf("daemon: periodic gc failed: %v", err)
+				} else if res.PurgedArtifacts > 0 || res.DeletedBlobs > 0 {
+					log.Printf("daemon: periodic gc purged %d artifacts, deleted %d blobs (%d bytes)", res.PurgedArtifacts, res.DeletedBlobs, res.FreedBytes)
+				}
+			}
+		}
+	}()
+
 	var idleExited atomic.Bool
 	if s.idleTimeout > 0 {
 		interval := s.idleTimeout / 4
@@ -563,7 +620,7 @@ func (s *Server) Start(ctx context.Context) error {
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			return serveErr
 		}
-		if idleExited.Load() {
+		if idleExited.Load() || shutdownRequested.Load() {
 			return nil
 		}
 		return ctx.Err()
@@ -611,6 +668,7 @@ func (s *Server) Close() error {
 			s.closeErr = errors.Join(s.closeErr, closer.Close())
 		}
 		s.closeErr = errors.Join(s.closeErr, s.store.Close())
+		removeOwnDaemonMetadata(s.homeDir, os.Getpid())
 		s.closeErr = errors.Join(s.closeErr, s.homeLock.Release())
 	})
 	return s.closeErr
@@ -666,6 +724,8 @@ func (s *Server) appRoutes() chi.Router {
 			r.Get("/api/tokens", s.listTokens)
 			r.Post("/api/tokens", s.createToken)
 			r.Delete("/api/tokens/*", s.revokeToken)
+			r.Post("/api/admin/gc", s.adminGC)
+			r.Post("/api/admin/shutdown", s.adminShutdown)
 		})
 
 		r.Get("/api/types", s.listTypes)

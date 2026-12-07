@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // DefaultMaxSize is the default maximum size of a single blob (100 MiB).
@@ -245,6 +246,81 @@ func (s *Store) PutVerified(r io.Reader, expectedSHA256 string) (string, int64, 
 	}
 	committed = true
 	return sum, written, nil
+}
+
+// Delete removes the blob file for sha256Hex from disk and returns the bytes
+// freed. Missing files return (0, nil). On Windows, read-only blobs are made
+// writable before removal.
+func (s *Store) Delete(sha256Hex string) (int64, error) {
+	p, err := s.Path(sha256Hex)
+	if err != nil {
+		return 0, err
+	}
+	shard := shardIndex(sha256Hex)
+	s.shardMu[shard].Lock()
+	defer s.shardMu[shard].Unlock()
+
+	info, err := os.Stat(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("blobstore: stat %s: %w", sha256Hex, err)
+	}
+	size := info.Size()
+	_ = os.Chmod(p, 0o600)
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("blobstore: remove %s: %w", sha256Hex, err)
+	}
+	return size, nil
+}
+
+// Walk invokes fn for every valid content-addressed blob file under
+// <home>/blobs/sha256/.
+func (s *Store) Walk(fn func(sha256Hex string, size int64, modTime time.Time) error) error {
+	shards, err := os.ReadDir(s.sha256Dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("blobstore: read sha256 dir: %w", err)
+	}
+	for _, shard := range shards {
+		if !shard.IsDir() || len(shard.Name()) != 2 {
+			continue
+		}
+		shardPath := filepath.Join(s.sha256Dir, shard.Name())
+		entries, err := os.ReadDir(shardPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("blobstore: read shard %s: %w", shard.Name(), err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if !IsValidSHA256(name) || name[:2] != shard.Name() {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			if err := fn(name, info.Size(), info.ModTime().UTC()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func shardIndex(sum string) uint8 {

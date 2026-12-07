@@ -26,6 +26,8 @@ func (m *Manager) exportPage(ctx context.Context, req ExportRequest, outputPath 
 			return fmt.Errorf("export: inline page assets: %w", err)
 		}
 		return writeAtomic(outputPath, standalone, 0o644)
+	case "png", "pdf":
+		return m.exportBrowser(ctx, req, outputPath)
 	case "zip":
 		return zipDirectoryIncludingManifest(ctx, req.RootDir, outputPath)
 	default:

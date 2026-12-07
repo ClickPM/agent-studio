@@ -125,3 +125,25 @@ func TestClientServerModeNeverAutoStartsOrTouchesHome(t *testing.T) {
 		t.Fatalf("explicit --server touched empty home: entries=%d err=%v", len(entries), err)
 	}
 }
+
+func TestClientRemoteModeDoesNotReadLocalHomeToken(t *testing.T) {
+	t.Setenv("STUDIO_TOKEN", "")
+	localHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localHome, "token"), []byte("ast_local_only\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Config{
+		HomeDir:   localHome,
+		ServerURL: "http://127.0.0.1:4810",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.ResolveToken()
+	if err == nil {
+		t.Fatal("remote client unexpectedly read local <home>/token")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "token") {
+		t.Fatalf("missing remote token error %q does not mention token", err.Error())
+	}
+}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/agent-studio/studio/internal/client"
@@ -30,8 +29,12 @@ func newDSCommand(options *globalOptions) *cobra.Command {
 					if options.json {
 						return writeCommandJSON(cmd, result)
 					}
+					files, err := designSystemFilesFromResult(result)
+					if err != nil {
+						return err
+					}
 					fmt.Fprintf(cmd.OutOrStdout(), "Generated files for %s:\n", args[0])
-					for _, file := range designSystemFilesFromResult(result) {
+					for _, file := range files {
 						fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", file)
 					}
 					return nil
@@ -62,16 +65,10 @@ func newDSCommand(options *globalOptions) *cobra.Command {
 	return command
 }
 
-func designSystemFilesFromResult(value any) []string {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return nil
+func designSystemFilesFromResult(value any) ([]string, error) {
+	var files []string
+	if err := decodeResultField(value, "files", "design-system generate result", &files); err != nil {
+		return nil, err
 	}
-	var result struct {
-		Files []string `json:"files"`
-	}
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil
-	}
-	return result.Files
+	return files, nil
 }

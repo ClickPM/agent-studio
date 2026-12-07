@@ -4,8 +4,10 @@ package opener
 
 import (
 	"errors"
+	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -19,7 +21,9 @@ var waitGraceWindow = 500 * time.Millisecond
 // Open starts $STUDIO_OPENER <target> (without a shell) when STUDIO_OPENER is
 // non-empty, otherwise invokes the OS browser opener (`open`, `xdg-open`, or
 // `rundll32 url.dll,FileProtocolHandler`). The child process is always reaped
-// and never blocks the caller indefinitely.
+// and never blocks the caller indefinitely; if it exits with a non-zero status
+// after the grace window, the failure is logged with the opener name (never the
+// URL, which may carry a one-time login code).
 func Open(target string) error {
 	target = strings.TrimSpace(target)
 	if target == "" {
@@ -29,9 +33,18 @@ func Open(target string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	done := make(chan error, 1)
+	openerName := openerLabel(cmd)
+	done := make(chan error)
+	timedOut := make(chan struct{})
 	go func() {
-		done <- cmd.Wait()
+		err := cmd.Wait()
+		select {
+		case done <- err:
+		case <-timedOut:
+			if err != nil {
+				log.Printf("opener: %s exited with error: %v", openerName, err)
+			}
+		}
 	}()
 	timer := time.NewTimer(waitGraceWindow)
 	defer timer.Stop()
@@ -39,8 +52,24 @@ func Open(target string) error {
 	case err := <-done:
 		return err
 	case <-timer.C:
+		close(timedOut)
 		return nil
 	}
+}
+
+func openerLabel(cmd *exec.Cmd) string {
+	if cmd == nil {
+		return "opener"
+	}
+	raw := cmd.Path
+	if raw == "" && len(cmd.Args) > 0 {
+		raw = cmd.Args[0]
+	}
+	base := filepath.Base(raw)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "opener"
+	}
+	return base
 }
 
 func buildCommand(target string) *exec.Cmd {

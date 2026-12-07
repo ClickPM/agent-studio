@@ -628,3 +628,167 @@ func TestCLIRemoteHTTPOnlyProjectPublishHistoryRollback(t *testing.T) {
 		t.Fatalf("remote CLI unexpectedly created studio.db in --home")
 	}
 }
+
+func TestCLIResultDecodeHelpers(t *testing.T) {
+	if _, err := artifactFromResult(map[string]any{"artifact": map[string]any{"id": "a1", "type": "page", "title": "Hi"}}); err != nil {
+		t.Fatalf("artifactFromResult valid: %v", err)
+	}
+	for _, bad := range []any{nil, "bad", map[string]any{}, map[string]any{"artifact": nil}, map[string]any{"artifact": "bad"}, map[string]any{"artifact": map[string]any{}}} {
+		if _, err := artifactFromResult(bad); err == nil {
+			t.Fatalf("artifactFromResult(%#v) expected error", bad)
+		}
+	}
+
+	if v, err := versionNumberFromResult(map[string]any{"version": map[string]any{"number": 3}}); err != nil || v != 3 {
+		t.Fatalf("versionNumberFromResult valid = (%d, %v)", v, err)
+	}
+	for _, bad := range []any{nil, map[string]any{}, map[string]any{"version": "bad"}, map[string]any{"version": map[string]any{"number": "3"}}, map[string]any{"version": map[string]any{"number": 0}}} {
+		if _, err := versionNumberFromResult(bad); err == nil {
+			t.Fatalf("versionNumberFromResult(%#v) expected error", bad)
+		}
+	}
+
+	if _, err := artifactsFromResult(map[string]any{"artifacts": []any{}}); err != nil {
+		t.Fatalf("artifactsFromResult valid: %v", err)
+	}
+	if _, err := artifactsFromResult(map[string]any{"artifacts": "not-array"}); err == nil {
+		t.Fatal("artifactsFromResult expected error for non-array")
+	}
+	if _, err := artifactsFromResult(map[string]any{}); err == nil {
+		t.Fatal("artifactsFromResult expected error for missing field")
+	}
+
+	if _, err := diagnosticsFromResult(map[string]any{"diagnostics": []any{}}); err != nil {
+		t.Fatalf("diagnosticsFromResult valid: %v", err)
+	}
+	if _, err := diagnosticsFromResult(map[string]any{"diagnostics": 42}); err == nil {
+		t.Fatal("diagnosticsFromResult expected error for invalid type")
+	}
+
+	if _, err := historyVersionsFromResult(map[string]any{"versions": []any{map[string]any{"number": 1, "kind": "create"}}}); err != nil {
+		t.Fatalf("historyVersionsFromResult valid: %v", err)
+	}
+	if _, err := historyVersionsFromResult(map[string]any{"versions": "oops"}); err == nil {
+		t.Fatal("historyVersionsFromResult expected error for invalid type")
+	}
+
+	if _, err := projectsFromResult(map[string]any{"projects": []any{}}); err != nil {
+		t.Fatalf("projectsFromResult valid: %v", err)
+	}
+	if _, err := projectsFromResult(map[string]any{}); err == nil {
+		t.Fatal("projectsFromResult expected error for missing field")
+	}
+	if _, err := projectFromResult(map[string]any{"project": map[string]any{"id": "p1", "slug": "default"}}); err != nil {
+		t.Fatalf("projectFromResult valid: %v", err)
+	}
+	if _, err := projectFromResult(map[string]any{"project": map[string]any{}}); err == nil {
+		t.Fatal("projectFromResult expected error for empty project")
+	}
+
+	if _, err := tokensFromResult(map[string]any{"tokens": []any{}}); err != nil {
+		t.Fatalf("tokensFromResult valid: %v", err)
+	}
+	if _, err := tokensFromResult(map[string]any{"tokens": false}); err == nil {
+		t.Fatal("tokensFromResult expected error for invalid type")
+	}
+	if _, _, _, err := createdTokenFromResult(map[string]any{"name": "a", "role": "agent", "token": "ast_x"}); err != nil {
+		t.Fatalf("createdTokenFromResult valid: %v", err)
+	}
+	if _, _, _, err := createdTokenFromResult(map[string]any{"name": "a"}); err == nil {
+		t.Fatal("createdTokenFromResult expected error for missing fields")
+	}
+	if _, err := loginURLFromResult(map[string]any{"url": "http://127.0.0.1:4810/auth/login?code=x"}); err != nil {
+		t.Fatalf("loginURLFromResult valid: %v", err)
+	}
+	if _, err := loginURLFromResult(map[string]any{"url": ""}); err == nil {
+		t.Fatal("loginURLFromResult expected error for empty url")
+	}
+	if _, err := designSystemFilesFromResult(map[string]any{"files": []string{"a"}}); err != nil {
+		t.Fatalf("designSystemFilesFromResult valid: %v", err)
+	}
+	if _, err := designSystemFilesFromResult(map[string]any{"files": 123}); err == nil {
+		t.Fatal("designSystemFilesFromResult expected error for invalid type")
+	}
+	if _, err := gcSummaryFromResult(map[string]any{"purgedArtifacts": 1, "deletedBlobs": 2, "freedBytes": 300}); err != nil {
+		t.Fatalf("gcSummaryFromResult valid: %v", err)
+	}
+	if _, err := gcSummaryFromResult(map[string]any{"purgedArtifacts": "bad"}); err == nil {
+		t.Fatal("gcSummaryFromResult expected error for invalid type")
+	}
+}
+
+func TestCLIGCAndStop(t *testing.T) {
+	home := t.TempDir()
+	server, err := daemon.New(daemon.Config{HomeDir: home, Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Start(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("daemon did not stop")
+		}
+	})
+	addr, err := waitForListenAddr(ctx, server, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(home, "daemon.json")
+	if err := writeJSONFileAtomic(metaPath, map[string]any{
+		"url":        server.URL(),
+		"contentUrl": server.ContentURL(),
+		"addr":       addr,
+		"pid":        os.Getpid(),
+		"mode":       server.Mode(),
+		"version":    daemon.Version,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := executeCLI(t, home, addr, "gc", "--json")
+	if err != nil {
+		t.Fatalf("studio gc --json: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `"purgedArtifacts": 0`) {
+		t.Fatalf("unexpected gc output: %s", out)
+	}
+
+	out, err = executeCLI(t, home, addr, "stop", "--json")
+	if err != nil {
+		t.Fatalf("studio stop --json: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `"stopped": true`) {
+		t.Fatalf("unexpected stop output: %s", out)
+	}
+	select {
+	case srvErr := <-done:
+		if srvErr != nil {
+			t.Fatalf("daemon Start returned error after stop: %v", srvErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon Start did not return after studio stop")
+	}
+	if _, err := os.Stat(metaPath); !os.IsNotExist(err) {
+		t.Fatalf("daemon.json still exists after stop: %v", err)
+	}
+
+	// Second stop on a stopped home must report running:false with exit 0.
+	out, err = executeCLI(t, home, addr, "stop", "--json")
+	if err != nil {
+		t.Fatalf("second studio stop failed: %v\n%s", err, out)
+	}
+	var stoppedRes struct {
+		Running bool `json:"running"`
+	}
+	if err := json.Unmarshal([]byte(out), &stoppedRes); err != nil || stoppedRes.Running {
+		t.Fatalf("expected running:false, got err=%v out=%s", err, out)
+	}
+}

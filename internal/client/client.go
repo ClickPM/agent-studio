@@ -148,7 +148,7 @@ func (c *Client) setBaseURL(u string) {
 
 // ResolveToken resolves a bearer token per platform-v2 §4.1 priority:
 //
-//	--token > STUDIO_TOKEN > --token-file > <home>/token
+//	--token > STUDIO_TOKEN > --token-file > <home>/token (local mode only)
 func (c *Client) ResolveToken() (string, error) {
 	if c.token != "" {
 		return c.token, nil
@@ -167,6 +167,9 @@ func (c *Client) ResolveToken() (string, error) {
 		}
 		return tok, nil
 	}
+	if c.explicitServer {
+		return "", errors.New("no bearer token configured for remote server; pass --token, --token-file, or set STUDIO_TOKEN")
+	}
 	if c.homeDir != "" {
 		tokenPath := filepath.Join(c.homeDir, "token")
 		data, err := os.ReadFile(tokenPath)
@@ -179,7 +182,7 @@ func (c *Client) ResolveToken() (string, error) {
 		}
 		return tok, nil
 	}
-	return "", os.ErrNotExist
+	return "", errors.New("no bearer token configured")
 }
 
 // EnsureDaemon discovers an already-running local daemon via <home>/daemon.json
@@ -285,29 +288,52 @@ func (c *Client) EnsureDaemon(ctx context.Context) error {
 	}
 }
 
-func (c *Client) readDaemonMetadataURL() (string, bool) {
+type daemonMetadata struct {
+	URL  string `json:"url"`
+	Addr string `json:"addr"`
+	PID  int    `json:"pid"`
+}
+
+func (c *Client) readDaemonMetadata() (daemonMetadata, bool) {
 	if c.homeDir == "" {
-		return "", false
+		return daemonMetadata{}, false
 	}
 	data, err := os.ReadFile(filepath.Join(c.homeDir, "daemon.json"))
 	if err != nil {
-		return "", false
+		return daemonMetadata{}, false
 	}
-	var meta struct {
-		URL  string `json:"url"`
-		Addr string `json:"addr"`
-	}
+	var meta daemonMetadata
 	if err := json.Unmarshal(data, &meta); err != nil {
+		return daemonMetadata{}, false
+	}
+	meta.URL = strings.TrimRight(strings.TrimSpace(meta.URL), "/")
+	meta.Addr = strings.TrimSpace(meta.Addr)
+	if meta.URL == "" && meta.Addr != "" {
+		meta.URL = "http://" + normalizeHost(meta.Addr)
+	}
+	if meta.URL == "" {
+		return daemonMetadata{}, false
+	}
+	return meta, true
+}
+
+func (c *Client) readDaemonMetadataURL() (string, bool) {
+	meta, ok := c.readDaemonMetadata()
+	if !ok {
 		return "", false
 	}
-	u := strings.TrimRight(strings.TrimSpace(meta.URL), "/")
-	if u == "" && strings.TrimSpace(meta.Addr) != "" {
-		u = "http://" + normalizeHost(meta.Addr)
+	return meta.URL, true
+}
+
+func (c *Client) daemonMetadataMatchesPID(pid int) bool {
+	meta, ok := c.readDaemonMetadata()
+	if !ok {
+		return false
 	}
-	if u == "" {
-		return "", false
+	if pid <= 0 {
+		return true
 	}
-	return u, true
+	return meta.PID == pid
 }
 
 func (c *Client) healthzOK(ctx context.Context, baseURL string) bool {
@@ -393,6 +419,10 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, headers map[st
 	if err := c.EnsureDaemon(ctx); err != nil {
 		return err
 	}
+	return c.doJSONDirect(ctx, c.BaseURL(), method, path, headers, body, output)
+}
+
+func (c *Client) doJSONDirect(ctx context.Context, baseURL, method, path string, headers map[string]string, body, output any) error {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -405,7 +435,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, headers map[st
 	if err != nil {
 		return fmt.Errorf("resolve studio token: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL()+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(baseURL, "/")+path, reader)
 	if err != nil {
 		return err
 	}

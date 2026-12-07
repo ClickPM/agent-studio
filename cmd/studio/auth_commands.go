@@ -2,12 +2,51 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/agent-studio/studio/internal/client"
 	"github.com/spf13/cobra"
 )
+
+type tokenListEntry struct {
+	Name       string `json:"name"`
+	Role       string `json:"role"`
+	CreatedAt  string `json:"createdAt"`
+	LastUsedAt string `json:"lastUsedAt"`
+}
+
+func tokensFromResult(value any) ([]tokenListEntry, error) {
+	var tokens []tokenListEntry
+	if err := decodeResultField(value, "tokens", "token list result", &tokens); err != nil {
+		return nil, err
+	}
+	return tokens, nil
+}
+
+func createdTokenFromResult(value any) (name, role, token string, err error) {
+	if err := decodeResultField(value, "name", "token create result", &name); err != nil {
+		return "", "", "", err
+	}
+	if err := decodeResultField(value, "role", "token create result", &role); err != nil {
+		return "", "", "", err
+	}
+	if err := decodeResultField(value, "token", "token create result", &token); err != nil {
+		return "", "", "", err
+	}
+	return name, role, token, nil
+}
+
+func loginURLFromResult(value any) (string, error) {
+	var linkURL string
+	if err := decodeResultField(value, "url", "login link result", &linkURL); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(linkURL) == "" {
+		return "", fmt.Errorf("decode login link result: empty url")
+	}
+	return linkURL, nil
+}
 
 func newTokenCommand(options *globalOptions) *cobra.Command {
 	command := &cobra.Command{Use: "token", Short: "Manage API bearer tokens"}
@@ -24,7 +63,11 @@ func newTokenCommand(options *globalOptions) *cobra.Command {
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", result["name"], result["role"], result["token"])
+				name, tokRole, secret, err := createdTokenFromResult(result)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", name, tokRole, secret)
 				return nil
 			})
 		},
@@ -43,17 +86,11 @@ func newTokenCommand(options *globalOptions) *cobra.Command {
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				data, _ := json.Marshal(result)
-				var wrapper struct {
-					Tokens []struct {
-						Name       string `json:"name"`
-						Role       string `json:"role"`
-						CreatedAt  string `json:"createdAt"`
-						LastUsedAt string `json:"lastUsedAt"`
-					} `json:"tokens"`
+				tokens, err := tokensFromResult(result)
+				if err != nil {
+					return err
 				}
-				_ = json.Unmarshal(data, &wrapper)
-				for _, tok := range wrapper.Tokens {
+				for _, tok := range tokens {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", tok.Name, tok.Role, tok.CreatedAt)
 				}
 				return nil
@@ -94,8 +131,11 @@ func newLoginCommand(options *globalOptions) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				linkURL, _ := result["url"].(string)
-				if !noOpen && linkURL != "" {
+				linkURL, err := loginURLFromResult(result)
+				if err != nil {
+					return err
+				}
+				if !noOpen {
 					if err := c.OpenBrowser(linkURL); err != nil {
 						fmt.Fprintln(cmd.ErrOrStderr(), "could not open system browser:", err)
 					}

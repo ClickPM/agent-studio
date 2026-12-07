@@ -256,6 +256,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		s.hub.Remove(client)
+		s.touchActivity()
 		_ = conn.Close()
 	}()
 	go client.writeLoop()

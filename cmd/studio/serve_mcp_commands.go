@@ -28,13 +28,21 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 			if strings.EqualFold(strings.TrimSpace(mode), daemon.ModeRemote) && !cmd.Flags().Changed("addr") {
 				listenAddr = "0.0.0.0:4810"
 			}
+			resolvedPublicURL := strings.TrimSpace(publicURL)
+			if resolvedPublicURL == "" && !cmd.Flags().Changed("public-url") {
+				resolvedPublicURL = strings.TrimSpace(os.Getenv("STUDIO_PUBLIC_URL"))
+			}
+			resolvedContentURL := strings.TrimSpace(contentURL)
+			if resolvedContentURL == "" && !cmd.Flags().Changed("content-url") {
+				resolvedContentURL = strings.TrimSpace(os.Getenv("STUDIO_CONTENT_URL"))
+			}
 			service, err := daemon.New(daemon.Config{
 				HomeDir:         options.home,
 				Addr:            listenAddr,
 				Mode:            mode,
 				OpenBrowser:     openBrowser,
-				PublicURL:       publicURL,
-				ContentURL:      contentURL,
+				PublicURL:       resolvedPublicURL,
+				ContentURL:      resolvedContentURL,
 				MaxBlobBytes:    maxBlobBytes,
 				MaxRequestBytes: maxRequestBytes,
 				IdleTimeout:     idleTimeout,

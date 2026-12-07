@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -499,4 +500,101 @@ func (c *Client) CreateLoginLink(ctx context.Context, next string) (map[string]a
 	var out map[string]any
 	err := c.DoJSON(ctx, http.MethodPost, "/api/auth/login-links", nil, map[string]any{"next": next}, &out)
 	return out, err
+}
+
+// Admin operations (§5.4)
+
+// GC invokes POST /api/admin/gc with optional purgeAfter and blobGrace durations.
+func (c *Client) GC(ctx context.Context, purgeAfter, blobGrace string) (map[string]any, error) {
+	body := map[string]any{}
+	if strings.TrimSpace(purgeAfter) != "" {
+		body["purgeAfter"] = strings.TrimSpace(purgeAfter)
+	}
+	if strings.TrimSpace(blobGrace) != "" {
+		body["blobGrace"] = strings.TrimSpace(blobGrace)
+	}
+	var out map[string]any
+	err := c.DoJSON(ctx, http.MethodPost, "/api/admin/gc", nil, body, &out)
+	return out, err
+}
+
+// Stop requests a graceful shutdown via POST /api/admin/shutdown and waits for
+// a local daemon to exit cleanly. It never auto-starts a daemon; when no local
+// daemon is running it returns {"running": false}, nil.
+func (c *Client) Stop(ctx context.Context) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c.explicitServer {
+		var out map[string]any
+		if err := c.doJSONDirect(ctx, c.BaseURL(), http.MethodPost, "/api/admin/shutdown", nil, map[string]any{}, &out); err != nil {
+			return nil, err
+		}
+		return map[string]any{"running": true, "stopped": true}, nil
+	}
+
+	meta, ok := c.readDaemonMetadata()
+	if !ok {
+		return map[string]any{"running": false}, nil
+	}
+	selfPID := os.Getpid()
+	alive := meta.PID > 0 && meta.PID != selfPID && processAlive(meta.PID)
+	if !c.healthzOK(ctx, meta.URL) {
+		if !alive {
+			return map[string]any{"running": false}, nil
+		}
+	}
+
+	var out map[string]any
+	if err := c.doJSONDirect(ctx, meta.URL, http.MethodPost, "/api/admin/shutdown", nil, map[string]any{}, &out); err != nil {
+		// If the daemon exited concurrently with our request, treat as stopped.
+		var apiErr *APIError
+		if !isAPIError(err, &apiErr) && !c.healthzOK(ctx, meta.URL) && !(meta.PID > 0 && meta.PID != selfPID && processAlive(meta.PID)) {
+			return map[string]any{"running": false}, nil
+		}
+		return nil, err
+	}
+
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	stopped := func() bool {
+		if meta.PID > 0 && meta.PID != selfPID && processAlive(meta.PID) {
+			return false
+		}
+		if c.daemonMetadataMatchesPID(meta.PID) {
+			return false
+		}
+		return !c.healthzOK(ctx, meta.URL)
+	}
+
+	for {
+		if stopped() {
+			return map[string]any{
+				"running": true,
+				"stopped": true,
+				"pid":     meta.PID,
+			}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline.C:
+			return nil, fmt.Errorf("daemon (pid %d) did not exit within 15s", meta.PID)
+		case <-ticker.C:
+		}
+	}
+}
+
+func isAPIError(err error, target **APIError) bool {
+	if err == nil {
+		return false
+	}
+	if apiErr, ok := err.(*APIError); ok {
+		*target = apiErr
+		return true
+	}
+	return false
 }

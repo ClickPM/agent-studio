@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,7 +28,10 @@ func newCreateCommand(options *globalOptions) *cobra.Command {
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				artifact := artifactFromResult(result)
+				artifact, err := artifactFromResult(result)
+				if err != nil {
+					return err
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", artifact.ID, artifact.Type, artifact.Title)
 				return nil
 			})
@@ -81,8 +85,14 @@ func newPublishCommand(options *globalOptions) *cobra.Command {
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				artifact := artifactFromResult(result)
-				verNum := versionNumberFromResult(result)
+				artifact, err := artifactFromResult(result)
+				if err != nil {
+					return err
+				}
+				verNum, err := versionNumberFromResult(result)
+				if err != nil {
+					return err
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s\tv%d\t%s\n", artifact.ID, verNum, artifact.Title)
 				return nil
 			})
@@ -117,7 +127,11 @@ func newListCommand(options *globalOptions) *cobra.Command {
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				for _, artifact := range artifactsFromResult(result) {
+				artifacts, err := artifactsFromResult(result)
+				if err != nil {
+					return err
+				}
+				for _, artifact := range artifacts {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", artifact.ID, artifact.Type, artifact.Title)
 				}
 				return nil
@@ -186,7 +200,11 @@ func newCheckCommand(options *globalOptions) *cobra.Command {
 						return err
 					}
 				} else {
-					for _, diagnostic := range diagnosticsFromResult(result) {
+					diagnostics, err := diagnosticsFromResult(result)
+					if err != nil {
+						return err
+					}
+					for _, diagnostic := range diagnostics {
 						fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s: %s\n", diagnostic.Severity, diagnostic.File, diagnostic.Code, diagnostic.Message)
 					}
 					if result["passed"] == true {
@@ -221,18 +239,11 @@ func newHistoryCommand(options *globalOptions) *cobra.Command {
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				data, _ := json.Marshal(result)
-				var parsed struct {
-					Versions []struct {
-						Number     int    `json:"number"`
-						Kind       string `json:"kind"`
-						TokenName  string `json:"tokenName"`
-						AgentLabel string `json:"agentLabel"`
-						Message    string `json:"message"`
-					} `json:"versions"`
+				versions, err := historyVersionsFromResult(result)
+				if err != nil {
+					return err
 				}
-				_ = json.Unmarshal(data, &parsed)
-				for _, v := range parsed.Versions {
+				for _, v := range versions {
 					fmt.Fprintf(cmd.OutOrStdout(), "v%d\t%s\t%s\t%s\t%s\n", v.Number, v.Kind, v.TokenName, v.AgentLabel, v.Message)
 				}
 				return nil
@@ -268,7 +279,10 @@ func newRollbackCommand(options *globalOptions) *cobra.Command {
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				verNum := versionNumberFromResult(result)
+				verNum, err := versionNumberFromResult(result)
+				if err != nil {
+					return err
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s\tv%d\trestored from v%d\n", args[0], verNum, toVersion)
 				return nil
 			})
@@ -293,12 +307,11 @@ func newProjectCommand(options *globalOptions) *cobra.Command {
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				data, _ := json.Marshal(result)
-				var parsed struct {
-					Projects []types.Project `json:"projects"`
+				projects, err := projectsFromResult(result)
+				if err != nil {
+					return err
 				}
-				_ = json.Unmarshal(data, &parsed)
-				for _, p := range parsed.Projects {
+				for _, p := range projects {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%d\n", p.Slug, p.Name, p.ArtifactCount)
 				}
 				return nil
@@ -325,12 +338,11 @@ func newProjectCommand(options *globalOptions) *cobra.Command {
 				if options.json {
 					return writeCommandJSON(cmd, result)
 				}
-				data, _ := json.Marshal(result)
-				var parsed struct {
-					Project types.Project `json:"project"`
+				project, err := projectFromResult(result)
+				if err != nil {
+					return err
 				}
-				_ = json.Unmarshal(data, &parsed)
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", parsed.Project.ID, parsed.Project.Slug, parsed.Project.Name)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", project.ID, project.Slug, project.Name)
 				return nil
 			})
 		},
@@ -457,42 +469,113 @@ func newExportCommand(options *globalOptions) *cobra.Command {
 	return command
 }
 
-func artifactFromResult(value any) types.Artifact {
-	data, _ := json.Marshal(value)
-	var wrapper struct {
-		Artifact types.Artifact `json:"artifact"`
-	}
-	_ = json.Unmarshal(data, &wrapper)
-	return wrapper.Artifact
+type historyVersionSummary struct {
+	Number     int    `json:"number"`
+	Kind       string `json:"kind"`
+	TokenName  string `json:"tokenName"`
+	AgentLabel string `json:"agentLabel"`
+	Message    string `json:"message"`
 }
 
-func versionNumberFromResult(value any) int {
-	data, _ := json.Marshal(value)
-	var wrapper struct {
-		Version struct {
-			Number int `json:"number"`
-		} `json:"version"`
+func decodeResultField(value any, field, contextName string, out any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("decode %s: %w", contextName, err)
 	}
-	_ = json.Unmarshal(data, &wrapper)
-	return wrapper.Version.Number
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return fmt.Errorf("decode %s: %w", contextName, err)
+	}
+	if obj == nil {
+		return fmt.Errorf("decode %s: expected JSON object", contextName)
+	}
+	raw, ok := obj[field]
+	if !ok {
+		return fmt.Errorf("decode %s: missing %s", contextName, field)
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return fmt.Errorf("decode %s: %s is null", contextName, field)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("decode %s %s: %w", contextName, field, err)
+	}
+	return nil
 }
 
-func artifactsFromResult(value any) []types.Artifact {
-	data, _ := json.Marshal(value)
-	var wrapper struct {
-		Artifacts []types.Artifact `json:"artifacts"`
+func artifactFromResult(value any) (types.Artifact, error) {
+	var artifact types.Artifact
+	if err := decodeResultField(value, "artifact", "artifact result", &artifact); err != nil {
+		return types.Artifact{}, err
 	}
-	_ = json.Unmarshal(data, &wrapper)
-	return wrapper.Artifacts
+	if strings.TrimSpace(artifact.ID) == "" {
+		return types.Artifact{}, fmt.Errorf("decode artifact result: missing artifact id")
+	}
+	return artifact, nil
 }
 
-func diagnosticsFromResult(value any) []types.Diagnostic {
-	data, _ := json.Marshal(value)
-	var wrapper struct {
-		Diagnostics []types.Diagnostic `json:"diagnostics"`
+func versionNumberFromResult(value any) (int, error) {
+	var versionObj map[string]json.RawMessage
+	if err := decodeResultField(value, "version", "version result", &versionObj); err != nil {
+		return 0, err
 	}
-	_ = json.Unmarshal(data, &wrapper)
-	return wrapper.Diagnostics
+	raw, ok := versionObj["number"]
+	if !ok {
+		return 0, fmt.Errorf("decode version result: missing version.number")
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return 0, fmt.Errorf("decode version result: version.number is null")
+	}
+	var num int
+	if err := json.Unmarshal(raw, &num); err != nil {
+		return 0, fmt.Errorf("decode version result number: %w", err)
+	}
+	if num < 1 {
+		return 0, fmt.Errorf("decode version result: invalid version number %d", num)
+	}
+	return num, nil
+}
+
+func artifactsFromResult(value any) ([]types.Artifact, error) {
+	var artifacts []types.Artifact
+	if err := decodeResultField(value, "artifacts", "artifact list result", &artifacts); err != nil {
+		return nil, err
+	}
+	return artifacts, nil
+}
+
+func diagnosticsFromResult(value any) ([]types.Diagnostic, error) {
+	var diagnostics []types.Diagnostic
+	if err := decodeResultField(value, "diagnostics", "check result", &diagnostics); err != nil {
+		return nil, err
+	}
+	return diagnostics, nil
+}
+
+func historyVersionsFromResult(value any) ([]historyVersionSummary, error) {
+	var versions []historyVersionSummary
+	if err := decodeResultField(value, "versions", "history result", &versions); err != nil {
+		return nil, err
+	}
+	return versions, nil
+}
+
+func projectsFromResult(value any) ([]types.Project, error) {
+	var projects []types.Project
+	if err := decodeResultField(value, "projects", "project list result", &projects); err != nil {
+		return nil, err
+	}
+	return projects, nil
+}
+
+func projectFromResult(value any) (types.Project, error) {
+	var project types.Project
+	if err := decodeResultField(value, "project", "project result", &project); err != nil {
+		return types.Project{}, err
+	}
+	if strings.TrimSpace(project.ID) == "" && strings.TrimSpace(project.Slug) == "" {
+		return types.Project{}, fmt.Errorf("decode project result: missing project id/slug")
+	}
+	return project, nil
 }
 
 func errorCountFromResult(value any) (int, error) {

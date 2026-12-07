@@ -50,7 +50,7 @@ func newRootCommand() *cobra.Command {
 	root.PersistentFlags().StringVar(&options.token, "token", "", "bearer token for daemon authentication")
 	root.PersistentFlags().StringVar(&options.tokenFile, "token-file", "", "file containing bearer token")
 	root.PersistentFlags().BoolVar(&options.json, "json", false, "emit machine-readable JSON")
-	root.AddCommand(newServeCommand(options), newMCPCommand(options))
+	root.AddCommand(newServeCommand(options), newMCPCommand(options), newGCCommand(options), newStopCommand(options))
 	root.AddCommand(newTokenCommand(options), newLoginCommand(options), newProjectCommand(options))
 	root.AddCommand(
 		newCreateCommand(options),

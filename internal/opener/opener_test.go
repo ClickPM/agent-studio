@@ -1,10 +1,13 @@
 package opener
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -70,5 +73,65 @@ func TestOpenRejectsEmptyAndMissingExecutable(t *testing.T) {
 	t.Setenv("STUDIO_OPENER", filepath.Join(t.TempDir(), "does-not-exist"))
 	if err := Open("http://127.0.0.1:4810/"); err == nil {
 		t.Fatal("expected error for missing STUDIO_OPENER executable")
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestOpenLogsLateNonZeroExitWithoutURL(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script test")
+	}
+	prevGrace := waitGraceWindow
+	waitGraceWindow = 80 * time.Millisecond
+	t.Cleanup(func() { waitGraceWindow = prevGrace })
+
+	dir := t.TempDir()
+	script := filepath.Join(dir, "late-fail-opener.sh")
+	body := "#!/bin/sh\nsleep 0.25\nexit 7\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_OPENER", script)
+
+	var logBuf syncBuffer
+	prevOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+
+	secretCode := "secret-one-time-login-code-999"
+	targetURL := "http://127.0.0.1:4810/auth/login?code=" + secretCode + "&next=%2Fa%2F1"
+	if err := Open(targetURL); err != nil {
+		t.Fatalf("Open returned unexpected immediate error: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(logBuf.String(), "late-fail-opener.sh") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "late-fail-opener.sh") || !strings.Contains(logged, "exit status 7") {
+		t.Fatalf("expected late exit log with opener name and exit status, got %q", logged)
+	}
+	if strings.Contains(logged, secretCode) || strings.Contains(logged, "/auth/login") {
+		t.Fatalf("late exit log leaked URL or login code: %q", logged)
 	}
 }

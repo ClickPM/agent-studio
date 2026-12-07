@@ -1077,3 +1077,170 @@ func TestWithVersionDirWorkTreeHistoricalAndStale(t *testing.T) {
 		t.Fatalf("WithVersionDir(999) err = %v, want os.ErrNotExist", err)
 	}
 }
+
+func TestGCCannotDeleteBlobDuringInFlightCommit(t *testing.T) {
+	ctx := context.Background()
+
+	type gcResult struct {
+		freed   int64
+		deleted bool
+		err     error
+	}
+
+	commitWithGC := func(t *testing.T, svc *versioning.Service, content []byte, gc func(sha string) gcResult) (string, string, gcResult) {
+		t.Helper()
+		sha, size, err := svc.Blobs().PutBytes(content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size != int64(len(content)) {
+			t.Fatalf("PutBytes size = %d, want %d", size, len(content))
+		}
+
+		ch := make(chan gcResult, 1)
+		var once sync.Once
+		restore := versioning.SetTestHookBeforeCommitTx(func() {
+			once.Do(func() {
+				go func() {
+					ch <- gc(sha)
+				}()
+				time.Sleep(150 * time.Millisecond)
+			})
+		})
+		defer restore()
+
+		created, err := svc.Commit(ctx, versioning.CommitRequest{
+			Kind:      "create",
+			Principal: testPrincipal,
+			Create:    &versioning.CreateSpec{Type: types.TypePage, Title: "GC Race Test"},
+			Changes:   []versioning.Change{{Path: "index.html", Content: content}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return created.Artifact.ID, sha, <-ch
+	}
+
+	assertBlobIntact := func(t *testing.T, svc *versioning.Service, st *store.Store, id, sha string, content []byte) {
+		t.Helper()
+		if !svc.Blobs().Has(sha) {
+			t.Fatalf("blob %s file missing after commit", sha)
+		}
+		tracked, err := st.HasBlobRow(ctx, sha)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !tracked {
+			t.Fatalf("blob %s row missing after commit", sha)
+		}
+		data, _, err := svc.ReadFile(ctx, id, 1, "index.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(data, content) {
+			t.Fatalf("ReadFile = %q, want %q", data, content)
+		}
+	}
+
+	t.Run("unreferenced_row", func(t *testing.T) {
+		svc, st, _ := newTestService(t, versioning.Limits{})
+		content := []byte("gc-race-row-content")
+
+		// Pre-seed sha as an unreferenced row+file, old enough for GC.
+		sha0, size0, err := svc.Blobs().PutBytes(content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.EnsureBlob(ctx, sha0, size0, time.Now().Add(-48*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+
+		id, sha, res := commitWithGC(t, svc, content, func(sha string) gcResult {
+			freed, deleted, err := svc.DeleteUnreferencedBlob(ctx, sha)
+			return gcResult{freed: freed, deleted: deleted, err: err}
+		})
+		if res.err != nil {
+			t.Fatalf("DeleteUnreferencedBlob err = %v", res.err)
+		}
+		if res.deleted {
+			t.Fatalf("DeleteUnreferencedBlob deleted in-flight commit blob (freed=%d)", res.freed)
+		}
+		assertBlobIntact(t, svc, st, id, sha, content)
+	})
+
+	t.Run("untracked_file", func(t *testing.T) {
+		svc, st, _ := newTestService(t, versioning.Limits{})
+		content := []byte("gc-race-untracked-content")
+
+		// Pre-seed sha as a stray file only (no blobs row).
+		if _, _, err := svc.Blobs().PutBytes(content); err != nil {
+			t.Fatal(err)
+		}
+
+		id, sha, res := commitWithGC(t, svc, content, func(sha string) gcResult {
+			freed, deleted, err := svc.DeleteUntrackedBlobFile(ctx, sha)
+			return gcResult{freed: freed, deleted: deleted, err: err}
+		})
+		if res.err != nil {
+			t.Fatalf("DeleteUntrackedBlobFile err = %v", res.err)
+		}
+		if res.deleted {
+			t.Fatalf("DeleteUntrackedBlobFile deleted in-flight commit blob (freed=%d)", res.freed)
+		}
+		assertBlobIntact(t, svc, st, id, sha, content)
+	})
+
+	t.Run("positive_control", func(t *testing.T) {
+		svc, st, _ := newTestService(t, versioning.Limits{})
+
+		// A fresh orphan blob (row, no references) IS deleted by DeleteUnreferencedBlob.
+		orphan := []byte("orphan-row-content")
+		osha, osize, err := svc.Blobs().PutBytes(orphan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.EnsureBlob(ctx, osha, osize, time.Now().Add(-48*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		freed, deleted, err := svc.DeleteUnreferencedBlob(ctx, osha)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !deleted {
+			t.Fatal("DeleteUnreferencedBlob did not delete fresh orphan blob")
+		}
+		if freed != int64(len(orphan)) {
+			t.Fatalf("freed = %d, want %d", freed, len(orphan))
+		}
+		if svc.Blobs().Has(osha) {
+			t.Fatal("orphan blob file still present after delete")
+		}
+		tracked, err := st.HasBlobRow(ctx, osha)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tracked {
+			t.Fatal("orphan blob row still present after delete")
+		}
+
+		// An untracked stray file IS deleted by DeleteUntrackedBlobFile.
+		stray := []byte("stray-file-content")
+		sha2, _, err := svc.Blobs().PutBytes(stray)
+		if err != nil {
+			t.Fatal(err)
+		}
+		freed, deleted, err = svc.DeleteUntrackedBlobFile(ctx, sha2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !deleted {
+			t.Fatal("DeleteUntrackedBlobFile did not delete stray file")
+		}
+		if freed != int64(len(stray)) {
+			t.Fatalf("freed = %d, want %d", freed, len(stray))
+		}
+		if svc.Blobs().Has(sha2) {
+			t.Fatal("stray blob file still present after delete")
+		}
+	})
+}
