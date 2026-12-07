@@ -792,3 +792,57 @@ func TestCLIGCAndStop(t *testing.T) {
 		t.Fatalf("expected running:false, got err=%v out=%s", err, out)
 	}
 }
+
+func TestCLIShareCreateListRevoke(t *testing.T) {
+	home := t.TempDir()
+	addr, _ := startCLITestDaemon(t, home)
+
+	createOut, err := executeCLI(t, home, addr, "create", "whiteboard", "--title", "CLI Share Board", "--json")
+	if err != nil {
+		t.Fatalf("studio create: %v\n%s", err, createOut)
+	}
+	var artRes struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal([]byte(createOut), &artRes); err != nil || artRes.Artifact.ID == "" {
+		t.Fatalf("parse create output: %v (%s)", err, createOut)
+	}
+	artID := artRes.Artifact.ID
+
+	shareOut, err := executeCLI(t, home, addr, "share", "create", artID, "--expires-in-hours", "24", "--label", "CLI link", "--json")
+	if err != nil {
+		t.Fatalf("studio share create: %v\n%s", err, shareOut)
+	}
+	var shareRes struct {
+		Share struct {
+			ID     string `json:"id"`
+			Label  string `json:"label"`
+			Active bool   `json:"active"`
+		} `json:"share"`
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(shareOut), &shareRes); err != nil {
+		t.Fatalf("parse share create: %v (%s)", err, shareOut)
+	}
+	if shareRes.Share.ID == "" || shareRes.Share.Label != "CLI link" || !shareRes.Share.Active || !strings.Contains(shareRes.URL, "/s/") {
+		t.Fatalf("unexpected share create result: %+v", shareRes)
+	}
+
+	listOut, err := executeCLI(t, home, addr, "share", "list", artID, "--json")
+	if err != nil {
+		t.Fatalf("studio share list: %v\n%s", err, listOut)
+	}
+	if !strings.Contains(listOut, shareRes.Share.ID) {
+		t.Fatalf("share list missing share id: %s", listOut)
+	}
+
+	revokeOut, err := executeCLI(t, home, addr, "share", "revoke", artID, shareRes.Share.ID, "--json")
+	if err != nil {
+		t.Fatalf("studio share revoke: %v\n%s", err, revokeOut)
+	}
+	if !strings.Contains(revokeOut, `"active": false`) {
+		t.Fatalf("unexpected share revoke output: %s", revokeOut)
+	}
+}

@@ -598,3 +598,37 @@ func isAPIError(err error, target **APIError) bool {
 	}
 	return false
 }
+
+// CreateShare creates a read-only share link for artifactID.
+func (c *Client) CreateShare(ctx context.Context, artifactID string, expiresInHours *int, label string) (map[string]any, error) {
+	body := map[string]any{}
+	if expiresInHours != nil {
+		body["expiresInHours"] = *expiresInHours
+	}
+	if strings.TrimSpace(label) != "" {
+		body["label"] = strings.TrimSpace(label)
+	}
+	var out map[string]any
+	if err := c.DoJSON(ctx, http.MethodPost, "/api/artifacts/"+url.PathEscape(artifactID)+"/shares", nil, body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListShares lists share links for artifactID.
+func (c *Client) ListShares(ctx context.Context, artifactID string) (map[string]any, error) {
+	var out map[string]any
+	if err := c.DoJSON(ctx, http.MethodGet, "/api/artifacts/"+url.PathEscape(artifactID)+"/shares", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RevokeShare revokes shareID on artifactID.
+func (c *Client) RevokeShare(ctx context.Context, artifactID, shareID string) (map[string]any, error) {
+	var out map[string]any
+	if err := c.DoJSON(ctx, http.MethodDelete, "/api/artifacts/"+url.PathEscape(artifactID)+"/shares/"+url.PathEscape(shareID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

@@ -110,6 +110,10 @@ func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 	seedComment := a.request(http.MethodPost, "/api/artifacts/"+design.ID+"/comments", map[string]any{"body": "seed"}, http.StatusCreated)
 	seedCommentID := seedComment["comment"].(map[string]any)["id"].(string)
 
+	// Seed a share so revoke has a target.
+	seedShare := a.request(http.MethodPost, "/api/artifacts/"+design.ID+"/shares", map[string]any{"label": "seed"}, http.StatusCreated)
+	seedShareID := seedShare["share"].(map[string]any)["id"].(string)
+
 	// Update DS tokens so design-system/generate produces a real change.
 	dsTokens := `{"name":"Coverage DS","themes":{"light":{"colors":{"primary":"#1d4ed8","background":"#ffffff","text":"#111827"}},"dark":{"colors":{"primary":"#60a5fa","background":"#111827","text":"#f9fafb"}}}}` + "\n"
 	a.request(http.MethodPut, "/api/artifacts/"+ds.ID+"/file?path=project/tokens.json", map[string]any{"content": dsTokens}, http.StatusOK)
@@ -357,6 +361,23 @@ func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 			method:     http.MethodPost,
 			path:       "/api/artifacts/" + design.ID + "/export",
 			body:       map[string]any{"format": "html"},
+			wantStatus: http.StatusOK,
+			wantDelta:  0,
+		},
+		{
+			routeKey:   "POST /api/artifacts/{id}/shares",
+			artifactID: design.ID,
+			method:     http.MethodPost,
+			path:       "/api/artifacts/" + design.ID + "/shares",
+			body:       map[string]any{"label": "coverage"},
+			wantStatus: http.StatusCreated,
+			wantDelta:  0,
+		},
+		{
+			routeKey:   "DELETE /api/artifacts/{id}/shares/{shareId}",
+			artifactID: design.ID,
+			method:     http.MethodDelete,
+			path:       "/api/artifacts/" + design.ID + "/shares/" + seedShareID,
 			wantStatus: http.StatusOK,
 			wantDelta:  0,
 		},

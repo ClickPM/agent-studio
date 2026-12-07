@@ -246,8 +246,8 @@ func TestProxyThreeInterceptionsAndLabelPrecedence(t *testing.T) {
 
 	toolsResp := h1.rpc("tools/list", map[string]any{})
 	tools := toolsResp["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 17 {
-		t.Fatalf("proxy tools/list count = %d, want 17", len(tools))
+	if len(tools) != 18 {
+		t.Fatalf("proxy tools/list count = %d, want 18", len(tools))
 	}
 
 	// Interception 1a: studio_publish with files[].local_path + Interception 3: browser open once

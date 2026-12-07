@@ -203,6 +203,10 @@ func (s *Server) serveSPAShell(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "route not found")
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/s/") {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Robots-Tag", "noindex")
+	}
 	dist, err := webui.DistFS()
 	if err == nil {
 		if index, readErr := fs.ReadFile(dist, "index.html"); readErr == nil && len(bytes.TrimSpace(index)) > 0 {

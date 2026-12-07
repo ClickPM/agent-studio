@@ -5,7 +5,7 @@
 # CLI over HTTP only, idle-timeout auto-start.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-EXPECTED_TOOLS="studio_check,studio_comments,studio_data,studio_delete,studio_design_system,studio_edit,studio_export,studio_history,studio_list,studio_open,studio_project,studio_publish,studio_quickstart,studio_read,studio_rollback,studio_snapshot,studio_upload"
+EXPECTED_TOOLS="studio_check,studio_comments,studio_data,studio_delete,studio_design_system,studio_edit,studio_export,studio_history,studio_list,studio_open,studio_project,studio_publish,studio_quickstart,studio_read,studio_rollback,studio_share,studio_snapshot,studio_upload"
 
 acc_build
 H="$ACC_TMP/home"
@@ -191,7 +191,7 @@ mkdir -p "$LH"
   echo '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
   sleep 1
 } | "$ACC_BIN" --home "$LH" --addr 127.0.0.1:0 mcp >"$ACC_TMP/auto.out" 2>"$ACC_TMP/auto.err" || true
-jq -s -e 'map(select(.id==2)) | .[0].result.tools | length == 17' "$ACC_TMP/auto.out" >/dev/null || acc_fail "local stdio client did not auto-start a daemon: $(cat "$ACC_TMP/auto.err")"
+jq -s -e 'map(select(.id==2)) | .[0].result.tools | length == 18' "$ACC_TMP/auto.out" >/dev/null || acc_fail "local stdio client did not auto-start a daemon: $(cat "$ACC_TMP/auto.err")"
 [ -s "$LH/daemon.json" ] || acc_fail "auto-started daemon wrote no daemon.json"
 APID=$(jq -r .pid "$LH/daemon.json")
 ACC_PIDS+=("$APID")

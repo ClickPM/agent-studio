@@ -774,6 +774,46 @@ func mcpToolDefs() []mcpToolDef {
   }
 }`,
 		},
+		{
+			name:        "studio_share",
+			description: "Create, list, or revoke read-only share links for an artifact; anyone with the URL can view the artifact read-only without logging in; revoke to disable.",
+			schema: `{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action", "artifact_id"],
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["create", "list", "revoke"],
+      "description": "Share action to perform."
+    },
+    "artifact_id": {
+      "type": "string",
+      "description": "Target artifact ID."
+    },
+    "share_id": {
+      "type": "string",
+      "description": "Share ID to revoke (required for revoke)."
+    },
+    "expires_in_hours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8760,
+      "description": "Optional link lifetime in hours, 1..8760 (create only)."
+    },
+    "label": {
+      "type": "string",
+      "maxLength": 80,
+      "description": "Optional short label for the share link, up to 80 characters (create only)."
+    },
+    "agent": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "Optional agent label override."
+    }
+  }
+}`,
+		},
 	}
 }
 

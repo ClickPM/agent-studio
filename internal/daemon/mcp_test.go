@@ -284,8 +284,8 @@ func TestMCPInitializeInstructionsAndToolCatalogue(t *testing.T) {
 		"studio_check", "studio_comments", "studio_data", "studio_delete",
 		"studio_design_system", "studio_edit", "studio_export", "studio_history",
 		"studio_list", "studio_open", "studio_project", "studio_publish",
-		"studio_quickstart", "studio_read", "studio_rollback", "studio_snapshot",
-		"studio_upload",
+		"studio_quickstart", "studio_read", "studio_rollback", "studio_share",
+		"studio_snapshot", "studio_upload",
 	}
 	gotNames := make([]string, 0, len(listRes.Tools))
 	for _, tool := range listRes.Tools {

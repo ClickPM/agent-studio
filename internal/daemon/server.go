@@ -710,6 +710,16 @@ func (s *Server) appRoutes() chi.Router {
 	// Paste-token browser login (exact public Origin + non-cross-site required).
 	r.With(s.requireSameOriginWrite).Post("/api/auth/session", s.createSession)
 
+	// Public read-only share API (no auth; GET/HEAD only).
+	r.Get("/api/share/{token}", s.getSharedArtifact)
+	r.Head("/api/share/{token}", s.getSharedArtifact)
+	r.Get("/api/share/{token}/files", s.listSharedFiles)
+	r.Head("/api/share/{token}/files", s.listSharedFiles)
+	r.Get("/api/share/{token}/file", s.getSharedFile)
+	r.Head("/api/share/{token}/file", s.getSharedFile)
+	r.Get("/api/share/{token}/data", s.getSharedData)
+	r.Head("/api/share/{token}/data", s.getSharedData)
+
 	// Authenticated API, WebSocket, and MCP namespace.
 	r.Group(func(r chi.Router) {
 		r.Use(s.requireAuth)
@@ -779,6 +789,9 @@ func (s *Server) appRoutes() chi.Router {
 		r.Post("/api/artifacts/{id}/snapshot", s.snapshotArtifact)
 		r.Post("/api/artifacts/{id}/export", s.exportArtifact)
 		r.Get("/api/artifacts/{id}/export/download", s.downloadExport)
+		r.Post("/api/artifacts/{id}/shares", s.createShare)
+		r.Get("/api/artifacts/{id}/shares", s.listShares)
+		r.Delete("/api/artifacts/{id}/shares/{shareId}", s.revokeShare)
 		r.HandleFunc("/api/*", func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "API route not found")
 		})
@@ -805,7 +818,7 @@ func (s *Server) appRoutes() chi.Router {
 	r.HandleFunc("/__studio/*", notFoundHandler)
 
 	// Unauthenticated SPA shell routes and static assets (§11).
-	for _, spaRoute := range []string{"/", "/login", "/login/", "/p/*", "/a/*"} {
+	for _, spaRoute := range []string{"/", "/login", "/login/", "/p/*", "/a/*", "/s/*"} {
 		r.Get(spaRoute, s.serveSPAShell)
 		r.Head(spaRoute, s.serveSPAShell)
 	}

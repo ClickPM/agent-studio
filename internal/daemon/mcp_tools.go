@@ -36,6 +36,7 @@ func (s *Server) registerMCPTools(srv *mcpserver.MCPServer) {
 		"studio_comments":      s.mcpComments,
 		"studio_project":       s.mcpProject,
 		"studio_design_system": s.mcpDesignSystem,
+		"studio_share":         s.mcpShare,
 	}
 	for _, def := range mcpToolDefs() {
 		handler, ok := handlers[def.name]
@@ -1749,6 +1750,94 @@ func (s *Server) mcpDesignSystem(ctx context.Context, req mcp.CallToolRequest) (
 		status, body, err := s.invokeAPIHandler(ctx, s.tasteArtifact, http.MethodPost,
 			"/api/artifacts/"+url.PathEscape(artifactID)+"/taste",
 			map[string]string{"id": artifactID}, payload, nil)
+		if err != nil {
+			return mcpToolErr("internal_error", err.Error(), nil), nil
+		}
+		if status >= 400 {
+			return mcpErrorFromHTTP(status, body, nil), nil
+		}
+		return mcpToolRawJSON(body), nil
+	}
+	return mcpInvalidParams("unsupported action %q", action), nil
+}
+
+func (s *Server) mcpShare(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, err := extractArgMap(req)
+	if err != nil {
+		return mcpInvalidParams("%v", err), nil
+	}
+	action, err := reqString(args, "action")
+	if err != nil {
+		return mcpInvalidParams("%v", err), nil
+	}
+	agent, err := optAgent(args)
+	if err != nil {
+		return mcpInvalidParams("%v", err), nil
+	}
+	ctx = mcpPrincipalForCall(ctx, agent)
+
+	artifactID, err := reqString(args, "artifact_id")
+	if err != nil {
+		return mcpInvalidParams("%v", err), nil
+	}
+
+	switch action {
+	case "create":
+		if err := rejectUnknownKeys(args, "action", "artifact_id", "expires_in_hours", "label", "agent"); err != nil {
+			return mcpInvalidParams("%v", err), nil
+		}
+		expiresInHours, err := optInt(args, "expires_in_hours", minShareExpiryHours, maxShareExpiryHours)
+		if err != nil {
+			return mcpInvalidParams("%v", err), nil
+		}
+		label, hasLabel, err := optString(args, "label")
+		if err != nil {
+			return mcpInvalidParams("%v", err), nil
+		}
+		payload := map[string]any{}
+		if expiresInHours != nil {
+			payload["expiresInHours"] = *expiresInHours
+		}
+		if hasLabel {
+			payload["label"] = label
+		}
+		status, body, err := s.invokeAPIHandler(ctx, s.createShare, http.MethodPost,
+			"/api/artifacts/"+url.PathEscape(artifactID)+"/shares",
+			map[string]string{"id": artifactID}, payload, nil)
+		if err != nil {
+			return mcpToolErr("internal_error", err.Error(), nil), nil
+		}
+		if status >= 400 {
+			return mcpErrorFromHTTP(status, body, nil), nil
+		}
+		return mcpToolRawJSON(body), nil
+
+	case "list":
+		if err := rejectUnknownKeys(args, "action", "artifact_id", "agent"); err != nil {
+			return mcpInvalidParams("%v", err), nil
+		}
+		status, body, err := s.invokeAPIHandler(ctx, s.listShares, http.MethodGet,
+			"/api/artifacts/"+url.PathEscape(artifactID)+"/shares",
+			map[string]string{"id": artifactID}, nil, nil)
+		if err != nil {
+			return mcpToolErr("internal_error", err.Error(), nil), nil
+		}
+		if status >= 400 {
+			return mcpErrorFromHTTP(status, body, nil), nil
+		}
+		return mcpToolRawJSON(body), nil
+
+	case "revoke":
+		if err := rejectUnknownKeys(args, "action", "artifact_id", "share_id", "agent"); err != nil {
+			return mcpInvalidParams("%v", err), nil
+		}
+		shareID, err := reqString(args, "share_id")
+		if err != nil {
+			return mcpInvalidParams("%v", err), nil
+		}
+		status, body, err := s.invokeAPIHandler(ctx, s.revokeShare, http.MethodDelete,
+			"/api/artifacts/"+url.PathEscape(artifactID)+"/shares/"+url.PathEscape(shareID),
+			map[string]string{"id": artifactID, "shareId": shareID}, nil, nil)
 		if err != nil {
 			return mcpToolErr("internal_error", err.Error(), nil), nil
 		}
