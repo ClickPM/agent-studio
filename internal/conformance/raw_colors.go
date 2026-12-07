@@ -16,17 +16,20 @@ var (
 	gradientPattern     = regexp.MustCompile(`(?i)(?:linear|radial|conic)-gradient\s*\(`)
 )
 
-func checkRawColors(rootDir string, config allowlist) []types.Diagnostic {
+func checkRawColors(rootDir string, config allowlist, match func(rel string) bool) []types.Diagnostic {
 	var diagnostics []types.Diagnostic
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(strings.ToLower(entry.Name()), ".dc.html") {
+		if walkErr != nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		rel := relativeFile(rootDir, path)
+		if !match(rel) {
 			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil
 		}
-		rel := relativeFile(rootDir, path)
 		source := string(data)
 		for _, match := range colorLiteralPattern.FindAllStringIndex(source, -1) {
 			if match[0] > 0 && source[match[0]] == '#' && !isColorPrefix(source[match[0]-1]) {

@@ -670,6 +670,8 @@ func (s *Server) appRoutes() chi.Router {
 
 		r.Get("/api/types", s.listTypes)
 		r.Post("/api/types/import-claude", s.importClaudeType)
+		r.Get("/api/quickstart", s.quickstart)
+		r.Post("/api/quickstart", s.quickstart)
 		r.Get("/api/projects", s.listProjects)
 		r.Post("/api/projects", s.createProject)
 		r.Get("/api/projects/{idOrSlug}", s.getProject)

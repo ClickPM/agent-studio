@@ -39,6 +39,16 @@ func checkPage(rootDir string) ([]types.Diagnostic, error) {
 				Message: fmt.Sprintf("unknown capability %q", capability),
 				Fix:     "Use one of: " + strings.Join(registry.AllowedCapabilities, ", "),
 			})
+			continue
+		}
+		if capability == "local-storage" {
+			diagnostics = append(diagnostics, types.Diagnostic{
+				Code:     "page.local_storage",
+				Severity: "warning",
+				File:     ".artifact.json",
+				Message:  `capability "local-storage" is unavailable in sandboxed opaque-origin previews`,
+				Fix:      `Remove "local-storage" from .artifact.json and persist state in memory or via studio_data.`,
+			})
 		}
 	}
 	return diagnostics, nil

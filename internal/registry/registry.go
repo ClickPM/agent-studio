@@ -47,7 +47,7 @@ func builtinSpecs() []*types.TypeSpec {
 		{ID: types.TypeSheets, Name: "Sheets", Description: "Spreadsheet grid with formulas and structured data", Storage: types.StorageJSON, MarkerFile: "sheet/sheet.json", Exports: []string{"xlsx", "csv", "zip"}, SupportsDS: false, Capabilities: []string{"formulas"}, DefaultWidth: 1200, DefaultHeight: 800},
 		{ID: types.TypeData, Name: "Data", Description: "Datasets and interactive HTML dashboards", Storage: types.StorageJSON, MarkerFile: "db/dash/meta.json", Exports: []string{"json", "html", "pdf", "zip"}, SupportsDS: true, Capabilities: []string{"charts", "datasets"}, DefaultWidth: 1440, DefaultHeight: 900},
 		{ID: types.TypeMotion, Name: "Motion", Description: "Deterministic timeline and animated HTML scenes", Storage: types.StorageJSON, MarkerFile: "db/film/meta.json", Exports: []string{"mp4", "gif", "html", "zip"}, SupportsDS: true, Capabilities: []string{"animation", "timeline"}, DefaultWidth: 1920, DefaultHeight: 1080},
-		{ID: types.TypePage, Name: "Page", Description: "Sandboxed standalone HTML with an explicit capability manifest", Storage: types.StorageFiles, MarkerFile: ".artifact.json", Exports: []string{"html", "zip"}, SupportsDS: false, Capabilities: []string{"dom", "javascript"}, DefaultWidth: 1440, DefaultHeight: 900},
+		{ID: types.TypePage, Name: "Page", Description: "Sandboxed standalone HTML with an explicit capability manifest", Storage: types.StorageFiles, MarkerFile: ".artifact.json", Exports: []string{"html", "zip"}, SupportsDS: true, Capabilities: []string{"dom", "javascript"}, DefaultWidth: 1440, DefaultHeight: 900},
 	}
 }
 

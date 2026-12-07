@@ -222,6 +222,7 @@ ACCEPTANCE_SCRIPTS=(
   s4-mcp.sh
   s5-workbench.sh
   s6-presenter.sh
+  s7-guides-ds.sh
 )
 for script in "${ACCEPTANCE_SCRIPTS[@]}"; do
   echo "--> scripts/acceptance/$script"

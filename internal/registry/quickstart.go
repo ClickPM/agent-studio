@@ -31,25 +31,42 @@ func (r *Registry) Quickstart(intent string, existing []*types.Artifact) Recomme
 	terms := strings.FieldsFunc(intent, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '-'
 	})
-	contains := func(term string) bool {
-		for _, candidate := range terms {
-			if candidate == term || strings.Contains(candidate, term) {
-				return true
+	normalizedPhrase := strings.Join(terms, " ")
+	termSet := make(map[string]struct{}, len(terms))
+	for _, term := range terms {
+		termSet[term] = struct{}{}
+	}
+	matchesKeyword := func(keyword string) (bool, int) {
+		if strings.Contains(keyword, " ") {
+			if strings.Contains(" "+normalizedPhrase+" ", " "+keyword+" ") {
+				return true, 6 + len([]rune(keyword))/6
+			}
+			return false, 0
+		}
+		if _, ok := termSet[keyword]; ok {
+			return true, 4 + len([]rune(keyword))/8
+		}
+		// Match hyphenated/compound tokens or inflection prefixes (e.g. "animated" for "animate").
+		if len(keyword) >= 4 {
+			for _, candidate := range terms {
+				if strings.HasPrefix(candidate, keyword) {
+					return true, 3 + len([]rune(keyword))/8
+				}
 			}
 		}
-		return false
+		return false, 0
 	}
 
 	keywords := map[types.ArtifactTypeID][]string{
-		types.TypeDesignSystem: {"design-system", "designsystem", "tokens", "token", "theme", "theming", "palette", "typography", "style guide", "styleguide"},
-		types.TypeSlides:       {"slide", "slides", "deck", "presentation", "pitch", "keynote", "ppt"},
-		types.TypeWhiteboard:   {"whiteboard", "board", "brainstorm", "mindmap", "sticky", "diagram", "flowchart"},
-		types.TypeDocs:         {"doc", "docs", "document", "article", "readme", "guide", "notes", "wiki", "prd"},
-		types.TypeSheets:       {"sheet", "sheets", "spreadsheet", "excel", "csv", "table", "budget", "formula", "calculator"},
-		types.TypeData:         {"data", "dashboard", "analytics", "chart", "charts", "graph", "metrics", "report", "dataset", "kpi"},
-		types.TypeMotion:       {"motion", "animation", "animate", "video", "film", "timeline", "gif", "transition"},
-		types.TypePage:         {"page", "website", "webpage", "landing", "html", "site", "app", "prototype"},
-		types.TypeDesign:       {"design", "canvas", "artboard", "mockup", "ui", "ux", "poster", "banner", "wireframe", "hero"},
+		types.TypeDesignSystem: {"design system", "design-system", "designsystem", "color tokens", "style guide", "styleguide", "tokens", "token", "theme", "theming", "palette", "typography", "brand"},
+		types.TypeSlides:       {"slide deck", "pitch deck", "slide", "slides", "deck", "presentation", "pitch", "keynote", "ppt", "investor"},
+		types.TypeWhiteboard:   {"mind map", "flow chart", "sticky note", "whiteboard", "board", "brainstorm", "mindmap", "sticky", "diagram", "flowchart", "architecture"},
+		types.TypeDocs:         {"product spec", "design doc", "doc", "docs", "document", "article", "readme", "guide", "notes", "wiki", "prd", "spec", "specification", "proposal", "memo", "handbook", "rfc"},
+		types.TypeSheets:       {"sheet", "sheets", "spreadsheet", "excel", "csv", "table", "budget", "formula", "formulas", "calculator", "workbook", "ledger", "forecast"},
+		types.TypeData:         {"analytics dashboard", "data", "dashboard", "analytics", "chart", "charts", "graph", "metrics", "dataset", "datasets", "kpi", "telemetry", "visualization"},
+		types.TypeMotion:       {"intro video", "product intro", "motion", "animation", "animate", "animated", "video", "film", "timeline", "gif", "transition", "reel", "storyboard", "scene"},
+		types.TypePage:         {"landing page", "web page", "web app", "page", "website", "webpage", "landing", "html", "site", "webapp", "prototype", "microsite", "interactive"},
+		types.TypeDesign:       {"design", "canvas", "artboard", "mockup", "ui", "ux", "poster", "banner", "wireframe", "hero", "screen", "component"},
 	}
 
 	type scored struct {
@@ -63,11 +80,15 @@ func (r *Registry) Quickstart(intent string, existing []*types.Artifact) Recomme
 			continue
 		}
 		score := 0
+		bestWeight := 0
 		matched := ""
 		for _, keyword := range keywords[spec.ID] {
-			if contains(keyword) || strings.Contains(intent, keyword) {
-				score += 3 + len([]rune(keyword))/8
-				matched = keyword
+			if ok, weight := matchesKeyword(keyword); ok {
+				score += weight
+				if weight >= bestWeight {
+					bestWeight = weight
+					matched = keyword
+				}
 			}
 		}
 		// Generic short words should not overpower specific intent.

@@ -306,13 +306,14 @@ func dashboardHTML(title string) string {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>` + html.EscapeString(title) + `</title>
+  <link rel="stylesheet" href="./tokens.css">
   <style>
-    :root { font-family: Inter, system-ui, sans-serif; color: #18181b; background: #fafafa; }
+    :root { font-family: var(--font-family, system-ui, sans-serif); color: var(--color-foreground, CanvasText); background: var(--color-background, Canvas); }
     * { box-sizing: border-box; }
     body { margin: 0; padding: clamp(1.5rem, 4vw, 3rem); }
     main { max-width: 68rem; margin: auto; }
-    .metric { border: 1px solid #e4e4e7; border-radius: 0.75rem; padding: 1.5rem; background: white; }
-    strong { display: block; font-size: 2.5rem; margin-top: 0.75rem; }
+    .metric { border: 1px solid var(--color-border, currentColor); border-radius: var(--radius-md, 0.75rem); padding: var(--spacing-lg, 1.5rem); background: var(--color-background, Canvas); }
+    strong { display: block; font-size: 2.5rem; margin-top: var(--spacing-sm, 0.75rem); color: var(--color-primary, AccentColor); }
   </style>
 </head>
 <body>
@@ -337,14 +338,15 @@ func sceneHTML(title string) string {
 <head>
   <meta charset="utf-8">
   <title>` + html.EscapeString(title) + `</title>
+  <link rel="stylesheet" href="../tokens.css">
   <style>
-    :root { font-family: Inter, system-ui, sans-serif; background: #0b1220; color: #f8fafc; }
+    :root { font-family: var(--font-family, system-ui, sans-serif); background: var(--color-background, Canvas); color: var(--color-foreground, CanvasText); }
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100dvh; display: grid; place-items: center; overflow: hidden; }
-    main { text-align: center; padding: 2rem; }
+    main { text-align: center; padding: var(--spacing-xl, 2rem); }
     h1 { font-size: clamp(2.5rem, 8vw, 7rem); margin: 0 0 1rem; }
-    .bar { width: min(32rem, 70vw); height: 0.35rem; margin: auto; border-radius: 999px; background: #334155; overflow: hidden; }
-    .bar span { display: block; width: 100%; height: 100%; background: #93b4ff; transform-origin: left; transform: scaleX(0); }
+    .bar { width: min(32rem, 70vw); height: 0.35rem; margin: auto; border-radius: 999px; background: var(--color-border, currentColor); overflow: hidden; }
+    .bar span { display: block; width: 100%; height: 100%; background: var(--color-primary, AccentColor); transform-origin: left; transform: scaleX(0); }
   </style>
 </head>
 <body>
@@ -372,13 +374,14 @@ func pageHTML(title string) string {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>` + html.EscapeString(title) + `</title>
+  <link rel="stylesheet" href="project/tokens.css">
   <style>
-    :root { font-family: Inter, system-ui, sans-serif; color: #171717; background: #fafafa; }
+    :root { font-family: var(--font-family, system-ui, sans-serif); color: var(--color-foreground, CanvasText); background: var(--color-background, Canvas); }
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 2rem; }
+    body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: var(--spacing-xl, 2rem); }
     main { max-width: 42rem; }
     h1 { font-size: clamp(2.25rem, 7vw, 4.5rem); line-height: 1; letter-spacing: -0.04em; }
-    p { color: #525252; line-height: 1.6; }
+    p { color: var(--color-muted, GrayText); line-height: 1.6; }
   </style>
 </head>
 <body>

@@ -1,29 +1,21 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/agent-studio/studio/internal/store"
 	"github.com/agent-studio/studio/internal/types"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
-
-var cssVarPattern = regexp.MustCompile(`--[a-zA-Z0-9_-]+`)
 
 func (s *Server) registerMCPTools(srv *mcpserver.MCPServer) {
 	handlers := map[string]mcpserver.ToolHandlerFunc{
@@ -80,123 +72,19 @@ func (s *Server) mcpQuickstart(ctx context.Context, req mcp.CallToolRequest) (*m
 		return mcpInvalidParams("%v", err), nil
 	}
 
-	if err := s.registry.LoadCustomTypes(s.homeDir); err != nil {
-		return mcpToolErr("internal_error", err.Error(), nil), nil
+	payload := quickstartRequest{
+		Type:    typeArg,
+		Intent:  intent,
+		Project: projectRef,
 	}
-	if strings.TrimSpace(projectRef) == "" {
-		projectRef = store.DefaultProjectSlug
-	}
-	proj, err := s.store.GetProject(ctx, strings.TrimSpace(projectRef))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return mcpToolErr("not_found", fmt.Sprintf("project %q not found", projectRef), nil), nil
-		}
-		return mcpToolErr("internal_error", err.Error(), nil), nil
-	}
-
-	var spec *types.TypeSpec
-	if trimmed := strings.TrimSpace(typeArg); trimmed != "" {
-		found, ok := s.registry.Get(types.ArtifactTypeID(trimmed))
-		if !ok {
-			return mcpInvalidParams("unknown artifact type %q", trimmed), nil
-		}
-		spec = found
-	} else {
-		existing, _ := s.store.List(store.ListFilter{ProjectID: proj.ID, Limit: 100})
-		rec := s.registry.Quickstart(intent, existing)
-		spec = rec.Type
-	}
-
-	scaffoldDir, err := os.MkdirTemp("", "studio-quickstart-*")
+	status, body, err := s.invokeAPIHandler(ctx, s.quickstart, http.MethodPost, "/api/quickstart", nil, payload, nil)
 	if err != nil {
 		return mcpToolErr("internal_error", err.Error(), nil), nil
 	}
-	defer func() { _ = os.RemoveAll(scaffoldDir) }()
-	if err := s.registry.Scaffold(spec.ID, scaffoldDir, "Starter "+spec.Name); err != nil {
-		return mcpToolErr("scaffold_failed", err.Error(), nil), nil
+	if status >= 400 {
+		return mcpErrorFromHTTP(status, body, nil), nil
 	}
-	changes, err := collectDirectoryChanges(scaffoldDir)
-	if err != nil {
-		return mcpToolErr("internal_error", err.Error(), nil), nil
-	}
-	type starterFile struct {
-		Path    string `json:"path"`
-		Size    int    `json:"size"`
-		Content string `json:"content,omitempty"`
-	}
-	starterFiles := make([]starterFile, 0, len(changes))
-	for _, ch := range changes {
-		sf := starterFile{Path: ch.Path, Size: len(ch.Content)}
-		if len(ch.Content) <= 16384 && utf8.Valid(ch.Content) && bytes.IndexByte(ch.Content, 0) < 0 {
-			sf.Content = string(ch.Content)
-		}
-		starterFiles = append(starterFiles, sf)
-	}
-
-	var dsSummary any
-	if proj.DesignSystemID != nil && *proj.DesignSystemID != "" {
-		if ds, err := s.store.GetContext(ctx, *proj.DesignSystemID); err == nil && ds.Type == types.TypeDesignSystem {
-			cssVars := make([]string, 0)
-			if cssBytes, _, err := s.versioning.ReadFile(ctx, ds.ID, ds.CurrentVersion, "project/tokens.css"); err == nil {
-				seen := map[string]struct{}{}
-				for _, m := range cssVarPattern.FindAllString(string(cssBytes), -1) {
-					if _, ok := seen[m]; !ok {
-						seen[m] = struct{}{}
-						cssVars = append(cssVars, m)
-					}
-				}
-				sort.Strings(cssVars)
-			}
-			designMd := ""
-			if mdBytes, _, err := s.versioning.ReadFile(ctx, ds.ID, ds.CurrentVersion, "project/DESIGN.md"); err == nil {
-				if len(mdBytes) > 4096 {
-					mdBytes = mdBytes[:4096]
-				}
-				designMd = string(mdBytes)
-			}
-			dsSummary = map[string]any{
-				"id":           ds.ID,
-				"version":      ds.CurrentVersion,
-				"name":         ds.Title,
-				"cssVariables": cssVars,
-				"designMd":     designMd,
-			}
-		}
-	}
-
-	return mcpToolJSON(map[string]any{
-		"recommendedType": spec.ID,
-		"typeSpec":        spec,
-		"guide":           authoringGuideForType(spec),
-		"starterFiles":    starterFiles,
-		"designSystem":    dsSummary,
-		"project":         proj,
-	}), nil
-}
-
-func authoringGuideForType(spec *types.TypeSpec) string {
-	switch spec.ID {
-	case types.TypeDesign:
-		return "# Design Artifact Guide\n\n- Entry file: `project/home.dc.html` (and additional `project/*.dc.html` screens).\n- Use semantic CSS custom properties (`var(--color-*)`) from `project/design-system/tokens.css` instead of raw hex colors.\n- Maintain accessible contrast ratios (WCAG AA) and keep relative assets inside `project/`.\n- Publish with `studio_publish` or apply small updates with `studio_edit`, then verify zero errors in returned diagnostics."
-	case types.TypeDesignSystem:
-		return "# Design System Artifact Guide\n\n- Source of truth: `project/tokens.json` (light/dark themes, color, typography, spacing, radius tokens).\n- After editing `project/tokens.json`, run `studio_design_system(action=\"generate\")` to regenerate `project/tokens.css`, `project/DESIGN.md`, and `project/manifest.json`.\n- Attach as a project default with `studio_project(action=\"update\", design_system_id=...)` or install into individual artifacts with `studio_design_system(action=\"install\")`."
-	case types.TypeSlides:
-		return "# Slides Artifact Guide\n\n- Slide decks live in `project/slides/slide-01.dc.html`, `slide-02.dc.html`, etc., with a deck manifest in `project/slides/deck.json`.\n- Keep each slide focused, legible at 16:9, and styled with design tokens.\n- Export to `pptx`, `pdf`, or standalone `html` via `studio_export`."
-	case types.TypeWhiteboard:
-		return "# Whiteboard Artifact Guide\n\n- Structured board items live under `db/board/items.json`.\n- Use `studio_data(action=\"set\"|\"patch\"|\"batch\")` to update shapes, arrows, and sticky notes atomically.\n- Export crisp vector output with `studio_export(format=\"svg\")` or raster with `png`."
-	case types.TypeDocs:
-		return "# Docs Artifact Guide\n\n- Document manifest lives at `doc/doc.json` with tab content under `doc/tabs/*.json`.\n- Edit structured document content via `studio_data` or `studio_publish`.\n- Export to `docx`, `md`, `html`, or `pdf` via `studio_export`."
-	case types.TypeSheets:
-		return "# Sheets Artifact Guide\n\n- Workbook data lives at `sheet/sheet.json`.\n- Mutate cells via `studio_data` or publish full workbooks via `studio_publish`.\n- Export to `xlsx` or `csv` via `studio_export`."
-	case types.TypeData:
-		return "# Data Dashboard Artifact Guide\n\n- Entry file: `project/dashboard.html` reading datasets from `db/` or `project/`.\n- Keep scripts self-contained (remember content runs in a sandboxed origin without localStorage).\n- Verify with `studio_check` and inspect visually with `studio_snapshot`."
-	case types.TypeMotion:
-		return "# Motion Artifact Guide\n\n- Scene entry file: `project/scenes/scene-01.html` implementing `window.__STUDIO_RENDER__(time)` (or listening to `studio:time`).\n- Export animations to `mp4` or `gif` via `studio_export` with `fps` and `duration_sec`."
-	case types.TypePage:
-		return "# Page Artifact Guide\n\n- Entry file: `index.html` with relative CSS/JS/assets in the same artifact tree.\n- Metadata manifest `.artifact.json` declares allowed capabilities; avoid `localStorage`/`sessionStorage` because pages render in an opaque sandboxed origin.\n- Publish with `studio_publish(type=\"page\", files=[...])`, update with `base_version`, or make small edits with `studio_edit`."
-	default:
-		return fmt.Sprintf("# %s Artifact Guide\n\n- Marker file: `%s`.\n- Create with `studio_publish(type=%q, files=[...])`, update with `base_version`, and check returned diagnostics before finishing.", spec.Name, spec.MarkerFile, spec.ID)
-	}
+	return mcpToolRawJSON(body), nil
 }
 
 func (s *Server) mcpPublish(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

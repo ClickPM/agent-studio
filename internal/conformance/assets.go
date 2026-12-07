@@ -12,27 +12,30 @@ import (
 	"golang.org/x/net/html"
 )
 
-// checkMissingAssets reports local stylesheet and script references that cannot
-// be resolved to a regular file inside the artifact root. External URLs and the
-// renderer-provided support.js fallback are intentionally ignored.
-func checkMissingAssets(rootDir string) []types.Diagnostic {
+// checkMissingAssets reports local stylesheet, script, and media references that
+// cannot be resolved to a regular file inside the artifact root. External URLs
+// and the renderer-provided support.js fallback are intentionally ignored.
+func checkMissingAssets(rootDir string, match func(rel string) bool) []types.Diagnostic {
 	absoluteRoot, err := filepath.Abs(rootDir)
 	if err != nil {
 		absoluteRoot = rootDir
 	}
 
 	var diagnostics []types.Diagnostic
-	_ = filepath.WalkDir(absoluteRoot, func(dcPath string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(strings.ToLower(entry.Name()), ".dc.html") {
+	_ = filepath.WalkDir(absoluteRoot, func(htmlPath string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
-		data, err := os.ReadFile(dcPath)
+		rel := relativeFile(absoluteRoot, htmlPath)
+		if !match(rel) {
+			return nil
+		}
+		data, err := os.ReadFile(htmlPath)
 		if err != nil {
 			return nil
 		}
 
 		source := string(data)
-		rel := relativeFile(absoluteRoot, dcPath)
 		tokenizer := html.NewTokenizer(strings.NewReader(source))
 		offset := 0
 		for {
@@ -48,44 +51,48 @@ func checkMissingAssets(rootDir string) []types.Diagnostic {
 			}
 
 			token := tokenizer.Token()
-			var attribute string
-			switch {
-			case strings.EqualFold(token.Data, "link"):
-				attribute = "href"
-			case strings.EqualFold(token.Data, "script"):
-				attribute = "src"
+			var attributes []string
+			switch strings.ToLower(token.Data) {
+			case "link":
+				attributes = []string{"href"}
+			case "script", "img", "source", "audio":
+				attributes = []string{"src"}
+			case "video":
+				attributes = []string{"src", "poster"}
 			default:
 				continue
 			}
-			ref, ok := assetAttribute(token, attribute)
-			if !ok {
-				continue
-			}
-			ref = strings.TrimSpace(ref)
-			if ignoredAssetReference(ref) {
-				continue
-			}
-			clean := stripAssetQueryAndFragment(ref)
-			if clean == "" || path.Base(clean) == "support.js" {
-				continue
-			}
-
-			resolved := resolveLocalAsset(absoluteRoot, dcPath, clean)
-			if assetWithinRoot(absoluteRoot, resolved) {
-				if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() {
+			for _, attribute := range attributes {
+				ref, ok := assetAttribute(token, attribute)
+				if !ok {
 					continue
 				}
+				ref = strings.TrimSpace(ref)
+				if ignoredAssetReference(ref) {
+					continue
+				}
+				clean := stripAssetQueryAndFragment(ref)
+				if clean == "" || path.Base(clean) == "support.js" {
+					continue
+				}
+
+				resolved := resolveLocalAsset(absoluteRoot, htmlPath, clean)
+				if assetWithinRoot(absoluteRoot, resolved) {
+					if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() {
+						continue
+					}
+				}
+				line, column := sourcePosition(source, start)
+				diagnostics = append(diagnostics, types.Diagnostic{
+					Code:     "design.missing_asset",
+					Severity: "warning",
+					File:     rel,
+					Line:     line,
+					Column:   column,
+					Message:  fmt.Sprintf("referenced local asset %q does not exist", ref),
+					Fix:      "Create the referenced asset, install a design system, or update the asset path.",
+				})
 			}
-			line, column := sourcePosition(source, start)
-			diagnostics = append(diagnostics, types.Diagnostic{
-				Code:     "design.missing_asset",
-				Severity: "warning",
-				File:     rel,
-				Line:     line,
-				Column:   column,
-				Message:  fmt.Sprintf("referenced local asset %q does not exist", ref),
-				Fix:      "Create the referenced asset, install a design system, or update the link/script path.",
-			})
 		}
 		return nil
 	})

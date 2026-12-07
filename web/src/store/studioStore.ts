@@ -826,18 +826,52 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const artifact = artifactFromPayload(event.payload);
       const versionMeta = versionMetaFromPayload(event.payload);
       const nextVersion = versionFromPayload(event.payload) ?? artifact?.currentVersion ?? null;
+      const eventArtifactId = artifact?.id ?? event.artifactId ?? null;
       if (artifact) {
         state.upsertArtifact(artifact);
         if (state.activeArtifactId === artifact.id) {
-          set((current) => ({
-            activeArtifact: artifact,
-            activeVersion: versionMeta ?? current.activeVersion,
-            activeVersions: versionMeta
-              ? mergeVersionList(current.activeVersions, [versionMeta])
-              : current.activeVersions,
-            revision: current.revision + 1,
-          }));
+          let needsDSRefresh = false;
+          set((current) => {
+            let nextDS = current.activeDesignSystem;
+            if (!artifact.designSystemId) {
+              nextDS = null;
+            } else if (nextDS && nextDS.designSystemId === artifact.designSystemId) {
+              const installedVersion = artifact.designSystemVersion ?? nextDS.installedVersion;
+              const latestVersion = Math.max(nextDS.latestVersion, installedVersion);
+              nextDS = {
+                ...nextDS,
+                installedVersion,
+                latestVersion,
+                outdated: installedVersion < latestVersion,
+              };
+            } else {
+              needsDSRefresh = true;
+            }
+            return {
+              activeArtifact: artifact,
+              activeVersion: versionMeta ?? current.activeVersion,
+              activeDesignSystem: nextDS,
+              activeVersions: versionMeta
+                ? mergeVersionList(current.activeVersions, [versionMeta])
+                : current.activeVersions,
+              revision: current.revision + 1,
+            };
+          });
           if (nextVersion !== null) state.advanceContentVersion(artifact.id, nextVersion);
+          if (needsDSRefresh) {
+            void studioClient
+              .getArtifact(artifact.id)
+              .then((detail) => {
+                if (get().activeArtifactId === artifact.id) {
+                  set({ activeDesignSystem: detail.designSystem });
+                }
+              })
+              .catch((cause) => {
+                if (get().activeArtifactId === artifact.id && !isUnauthorizedError(cause)) {
+                  set({ error: cause instanceof Error ? cause.message : String(cause) });
+                }
+              });
+          }
         }
       } else if (event.artifactId && event.artifactId === state.activeArtifactId) {
         set((current) => ({
@@ -848,6 +882,26 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           revision: current.revision + 1,
         }));
         if (nextVersion !== null) state.advanceContentVersion(event.artifactId, nextVersion);
+      }
+      if (
+        eventArtifactId &&
+        nextVersion !== null &&
+        state.activeDesignSystem &&
+        state.activeDesignSystem.designSystemId === eventArtifactId
+      ) {
+        set((current) => {
+          if (!current.activeDesignSystem || current.activeDesignSystem.designSystemId !== eventArtifactId) {
+            return {};
+          }
+          const latestVersion = Math.max(current.activeDesignSystem.latestVersion, nextVersion);
+          return {
+            activeDesignSystem: {
+              ...current.activeDesignSystem,
+              latestVersion,
+              outdated: current.activeDesignSystem.installedVersion < latestVersion,
+            },
+          };
+        });
       }
       return;
     }

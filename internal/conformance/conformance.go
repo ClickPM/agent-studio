@@ -42,37 +42,30 @@ func CheckArtifact(rootDir string, typeID types.ArtifactTypeID) ([]types.Diagnos
 		allow, allowDiagnostics := loadAllowlist(rootDir)
 		diagnostics = append(diagnostics, allowDiagnostics...)
 		if tokensInstalled(rootDir) {
-			diagnostics = append(diagnostics, checkRawColors(rootDir, allow)...)
+			diagnostics = append(diagnostics, checkRawColors(rootDir, allow, isDCHTML)...)
+			diagnostics = append(diagnostics, checkHTMLContrast(rootDir, isDCHTML)...)
 		}
 		diagnostics = append(diagnostics, checkBaseline(rootDir, allow)...)
-		diagnostics = append(diagnostics, checkMissingAssets(rootDir)...)
+		diagnostics = append(diagnostics, checkMissingAssets(rootDir, isDCHTML)...)
 	case types.TypeDesignSystem:
 		diagnostics, err = checkDesignSystem(rootDir)
 	case types.TypePage:
 		diagnostics, err = checkPage(rootDir)
+		if err == nil && tokensInstalled(rootDir) {
+			diagnostics = append(diagnostics, checkInstalledDSHTML(rootDir, isPageHTML)...)
+		}
+	case types.TypeData:
+		diagnostics, err = checkDCTemplates(rootDir)
+		if err == nil && tokensInstalled(rootDir) {
+			diagnostics = append(diagnostics, checkInstalledDSHTML(rootDir, isDataHTML)...)
+		}
+	case types.TypeMotion:
+		diagnostics, err = checkDCTemplates(rootDir)
+		if err == nil && tokensInstalled(rootDir) {
+			diagnostics = append(diagnostics, checkInstalledDSHTML(rootDir, isMotionHTML)...)
+		}
 	default:
-		err = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			if !strings.HasSuffix(strings.ToLower(entry.Name()), ".dc.html") {
-				return nil
-			}
-			rel, _ := filepath.Rel(rootDir, path)
-			data, readErr := os.ReadFile(path)
-			if readErr != nil {
-				return readErr
-			}
-			fileDiagnostics := dc.Check(string(data), path)
-			for index := range fileDiagnostics {
-				fileDiagnostics[index].File = filepath.ToSlash(rel)
-			}
-			diagnostics = append(diagnostics, fileDiagnostics...)
-			return nil
-		})
+		diagnostics, err = checkDCTemplates(rootDir)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("conformance: inspect artifact: %w", err)
@@ -174,6 +167,30 @@ func allowedColor(config allowlist, file, color string) bool {
 		}
 	}
 	return false
+}
+
+func checkInstalledDSHTML(rootDir string, match func(rel string) bool) []types.Diagnostic {
+	allow, diagnostics := loadAllowlist(rootDir)
+	diagnostics = append(diagnostics, checkRawColors(rootDir, allow, match)...)
+	diagnostics = append(diagnostics, checkHTMLContrast(rootDir, match)...)
+	diagnostics = append(diagnostics, checkMissingAssets(rootDir, match)...)
+	return diagnostics
+}
+
+func isDCHTML(rel string) bool {
+	return strings.HasSuffix(strings.ToLower(rel), ".dc.html")
+}
+
+func isPageHTML(rel string) bool {
+	return strings.HasSuffix(strings.ToLower(rel), ".html")
+}
+
+func isDataHTML(rel string) bool {
+	return strings.HasPrefix(rel, "project/") && strings.HasSuffix(strings.ToLower(rel), ".html")
+}
+
+func isMotionHTML(rel string) bool {
+	return strings.HasPrefix(rel, "project/scenes/") && strings.HasSuffix(strings.ToLower(rel), ".html")
 }
 
 func normalizeColorLiteral(value string) string {

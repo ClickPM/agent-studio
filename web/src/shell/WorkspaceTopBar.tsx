@@ -134,7 +134,7 @@ export function WorkspaceTopBar({
                     data-testid="ds-sync"
                     variant="secondary"
                     size="sm"
-                    disabled={syncingDS}
+                    disabled={syncingDS || readOnly}
                     onClick={() => void handleSyncDS()}
                   >
                     {syncingDS ? <Spinner label="Syncing design system" /> : <RefreshCw size={12} aria-hidden="true" />}

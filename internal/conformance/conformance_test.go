@@ -319,3 +319,109 @@ func TestDiagnosticsAreRootRelativeAndSorted(t *testing.T) {
 		}
 	}
 }
+
+func TestPageLocalStorageWarning(t *testing.T) {
+	t.Run("array capabilities", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "index.html", "<h1>Page</h1>")
+		writeFile(t, root, ".artifact.json", `{"version":1,"capabilities":["dom","local-storage"]}`)
+		diags, err := conformance.CheckArtifact(root, types.TypePage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if countCode(diags, "page.local_storage") != 1 {
+			t.Fatalf("expected 1 page.local_storage warning, got %+v", diags)
+		}
+		for _, d := range diags {
+			if d.Code == "page.local_storage" && (d.Severity != "warning" || d.File != ".artifact.json") {
+				t.Errorf("unexpected page.local_storage diagnostic: %+v", d)
+			}
+		}
+	})
+
+	t.Run("object capabilities", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "index.html", "<h1>Page</h1>")
+		writeFile(t, root, ".artifact.json", `{"version":1,"capabilities":{"dom":true,"local-storage":false}}`)
+		diags, err := conformance.CheckArtifact(root, types.TypePage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if countCode(diags, "page.local_storage") != 0 {
+			t.Fatalf("disabled local-storage should not warn: %+v", diags)
+		}
+	})
+}
+
+func TestInstalledDSHTMLChecksAcrossPageDataMotion(t *testing.T) {
+	tokensCSS := ":root, [data-theme=\"light\"] {\n  --color-background: #ffffff;\n  --color-foreground: #171717;\n  --color-primary: #155eef;\n  --color-border: #e5e5e5;\n}\n"
+
+	t.Run("page with DS flags raw color, missing img, and low contrast", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "project/tokens.css", tokensCSS)
+		writeFile(t, root, "project/design-system/tokens.css", tokensCSS)
+		writeFile(t, root, ".artifact.json", `{"version":1,"capabilities":["dom","local-storage"]}`)
+		writeFile(t, root, "index.html", `<!doctype html><html><head><link rel="stylesheet" href="project/tokens.css"><style>.faint { color: var(--color-border); background: var(--color-background); }</style></head><body><p style="color:#ff0000">raw</p><img src="missing.png" alt="gone"></body></html>`)
+		diags, err := conformance.CheckArtifact(root, types.TypePage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"ds.raw_color", "design.missing_asset", "contrast.below_aa", "page.local_storage"} {
+			if countCode(diags, want) == 0 {
+				t.Errorf("missing %s in page diagnostics: %+v", want, diags)
+			}
+		}
+	})
+
+	t.Run("page without DS skips raw color check", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, ".artifact.json", `{"version":1,"capabilities":["dom"]}`)
+		writeFile(t, root, "index.html", `<!doctype html><html><body><p style="color:#ff0000">raw</p></body></html>`)
+		diags, err := conformance.CheckArtifact(root, types.TypePage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if countCode(diags, "ds.raw_color") != 0 {
+			t.Errorf("raw color must only be checked when DS is installed: %+v", diags)
+		}
+	})
+
+	t.Run("data dashboard HTML checked when DS installed", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "project/tokens.css", tokensCSS)
+		writeFile(t, root, "project/dashboard.html", `<!doctype html><html><body><p style="color:#ff0000;background:#ffcccc">raw</p><img src="chart.png" alt="chart"></body></html>`)
+		diags, err := conformance.CheckArtifact(root, types.TypeData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"ds.raw_color", "design.missing_asset", "contrast.below_aa"} {
+			if countCode(diags, want) == 0 {
+				t.Errorf("missing %s in data diagnostics: %+v", want, diags)
+			}
+		}
+	})
+
+	t.Run("motion scene HTML checked when DS installed", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "project/tokens.css", tokensCSS)
+		writeFile(t, root, "project/scenes/scene-01.html", `<!doctype html><html><body><p style="color:#ff0000">raw</p><script src="missing.js"></script></body></html>`)
+		diags, err := conformance.CheckArtifact(root, types.TypeMotion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"ds.raw_color", "design.missing_asset"} {
+			if countCode(diags, want) == 0 {
+				t.Errorf("missing %s in motion diagnostics: %+v", want, diags)
+			}
+		}
+		// Replacing with tokens clears ds.raw_color and missing asset.
+		writeFile(t, root, "project/scenes/scene-01.html", `<!doctype html><html><head><link rel="stylesheet" href="../tokens.css"></head><body><p style="color:var(--color-primary);background:var(--color-background)">ok</p></body></html>`)
+		diags, err = conformance.CheckArtifact(root, types.TypeMotion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(diags) != 0 {
+			t.Errorf("clean motion scene produced diagnostics: %+v", diags)
+		}
+	})
+}
