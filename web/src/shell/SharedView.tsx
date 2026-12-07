@@ -16,6 +16,8 @@ import { WhiteboardEditor } from '../editors/whiteboard/WhiteboardEditor';
 import { Badge, Spinner, formatRelativeDate } from './ui';
 
 const POLL_INTERVAL_MS = 15_000;
+// Content caps live 12 hours; take a fresh one well before that.
+const CONTENT_URL_REFRESH_MS = 6 * 60 * 60 * 1000;
 
 const TYPE_LABELS: Record<string, string> = {
   design: 'Design',
@@ -40,6 +42,7 @@ export function SharedView({ token }: { token: string }) {
   const [errorMessage, setErrorMessage] = useState('');
   const [revision, setRevision] = useState(0);
   const versionRef = useRef<number | null>(null);
+  const contentUrlAtRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,6 +66,7 @@ export function SharedView({ token }: { token: string }) {
         const res = await fetchSharedArtifact(token);
         if (cancelled) return;
         versionRef.current = res.artifact.currentVersion;
+        contentUrlAtRef.current = Date.now();
         setData(res);
         setStatus('ready');
 
@@ -70,12 +74,26 @@ export function SharedView({ token }: { token: string }) {
           void fetchSharedArtifact(token)
             .then((next) => {
               if (cancelled) return;
-              const prevVersion = versionRef.current;
-              setData(next);
-              if (prevVersion !== null && next.artifact.currentVersion > prevVersion) {
-                versionRef.current = next.artifact.currentVersion;
-                setRevision((rev) => rev + 1);
+              const versionChanged = next.artifact.currentVersion !== versionRef.current;
+              const capStale = Date.now() - contentUrlAtRef.current > CONTENT_URL_REFRESH_MS;
+              if (versionChanged || capStale) {
+                // A new version, or a content cap close to expiry: adopt the fresh response.
+                contentUrlAtRef.current = Date.now();
+                setData(next);
+                if (versionChanged) {
+                  versionRef.current = next.artifact.currentVersion;
+                  setRevision((rev) => rev + 1);
+                }
+                return;
               }
+              // Same version: keep the current contentUrl so the editors and iframes stay mounted.
+              setData((prev) => {
+                if (!prev) return next;
+                if (prev.artifact.title === next.artifact.title && prev.artifact.updatedAt === next.artifact.updatedAt) {
+                  return prev;
+                }
+                return { ...prev, artifact: { ...prev.artifact, title: next.artifact.title, updatedAt: next.artifact.updatedAt } };
+              });
             })
             .catch((cause: unknown) => {
               if (cancelled) return;

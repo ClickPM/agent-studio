@@ -63,4 +63,44 @@ describe('SharedView', () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe('/api/share/revoked-token');
     expect(fetchMock.mock.calls[0][1]?.credentials).toBe('omit');
   });
+  it('keeps the preview mounted while polls return the same version, and reloads it on a new version', async () => {
+    vi.useFakeTimers();
+    try {
+      const payload = (version: number, cap: string) => ({
+        artifact: { id: 'art-1', type: 'page', title: 'Shared page', currentVersion: version, updatedAt: '2026-12-06T00:00:00Z' },
+        version: { number: version, createdAt: '2026-12-06T00:00:00Z' },
+        contentUrl: `http://localhost:4811/c/${cap}/art-1/v${version}/index.html`,
+      });
+      const responses = [payload(1, 'cap-a'), payload(1, 'cap-b'), payload(2, 'cap-c')];
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        new Response(JSON.stringify(responses.shift()), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      );
+
+      await act(async () => {
+        root.render(<SharedView token="live-token" />);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const first = container.querySelector('iframe');
+      expect(first?.getAttribute('src')).toBe('http://localhost:4811/c/cap-a/art-1/v1/index.html');
+
+      // Same version with a fresh cap: the iframe must not remount or change src.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      const second = container.querySelector('iframe');
+      expect(second).toBe(first);
+      expect(second?.getAttribute('src')).toBe('http://localhost:4811/c/cap-a/art-1/v1/index.html');
+
+      // New version: the preview switches to the new content.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(container.querySelector('iframe')?.getAttribute('src')).toBe('http://localhost:4811/c/cap-c/art-1/v2/index.html');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

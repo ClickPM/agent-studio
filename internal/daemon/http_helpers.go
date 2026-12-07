@@ -110,10 +110,28 @@ func versioningPrincipal(r *http.Request, mcpSessionID string) versioning.Princi
 func requestLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			log.Printf("%s %s", r.Method, r.URL.RequestURI())
+			log.Printf("%s %s", r.Method, loggableRequestURI(r))
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// sharePathPrefix starts the public share routes, whose next segment is the bearer token.
+const sharePathPrefix = "/api/share/"
+
+// loggableRequestURI is the request URI with any share token replaced, so that
+// anyone who can read the daemon log cannot open the shared artifact.
+func loggableRequestURI(r *http.Request) string {
+	uri := r.URL.RequestURI()
+	if !strings.HasPrefix(uri, sharePathPrefix) {
+		return uri
+	}
+	rest := uri[len(sharePathPrefix):]
+	end := strings.IndexAny(rest, "/?")
+	if end < 0 {
+		end = len(rest)
+	}
+	return sharePathPrefix + "[redacted]" + rest[end:]
 }
 
 func (s *Server) recordActivity(ctx context.Context, input store.ActivityInput) {

@@ -587,3 +587,20 @@ func TestMCPStudioShareCreateListRevoke(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestLogRedactsShareToken(t *testing.T) {
+	cases := map[string]string{
+		"/api/share/abcDEF_123-xyz":                      "/api/share/[redacted]",
+		"/api/share/abcDEF_123-xyz/files":                "/api/share/[redacted]/files",
+		"/api/share/abcDEF_123-xyz/file?path=index.html": "/api/share/[redacted]/file?path=index.html",
+		"/api/share/abcDEF_123-xyz?x=1":                  "/api/share/[redacted]?x=1",
+		"/api/artifacts/a1/shares":                       "/api/artifacts/a1/shares",
+		"/api/projects?limit=5":                          "/api/projects?limit=5",
+	}
+	for target, want := range cases {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		if got := loggableRequestURI(r); got != want {
+			t.Errorf("loggableRequestURI(%q) = %q, want %q", target, got, want)
+		}
+	}
+}
