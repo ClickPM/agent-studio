@@ -378,3 +378,301 @@ describe('CanvasController readOnly mode', () => {
     }
   });
 });
+
+describe('CanvasController text editing', () => {
+  const setupHost = () => {
+    const host = document.createElement('div');
+    Object.defineProperty(host, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(host, 'clientHeight', { value: 600, configurable: true });
+    host.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      width: 800,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(host);
+    return host;
+  };
+
+  const firePointer = (host: HTMLElement, type: string, x: number, y: number) => {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      clientX: x,
+      clientY: y,
+    });
+    Object.defineProperty(event, 'pointerId', { value: 1 });
+    host.dispatchEvent(event);
+  };
+
+  const fireEscape = (element: HTMLTextAreaElement, init: KeyboardEventInit = {}) => {
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init }));
+  };
+
+  const editorIn = (host: HTMLElement): HTMLTextAreaElement | null =>
+    host.querySelector('textarea.canvas-engine-text-editor');
+
+  it('edits the topmost text node on double-click and commits on Escape', async () => {
+    const host = setupHost();
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const onCommit = vi.fn();
+    const controller = new CanvasController(host, {
+      tool: 'select',
+      scene: {
+        pages: [{ id: 'board', name: 'Board' }],
+        activePageId: 'board',
+        artboards: [],
+        vectors: [
+          { id: 'rect-1', kind: 'rect', x: 90, y: 90, width: 220, height: 120, zIndex: 0, fill: '#dbeafe' },
+          { id: 'text-1', kind: 'text', x: 100, y: 100, width: 200, height: 40, zIndex: 1, content: 'Original', fontSize: 24, fontWeight: 500, color: '#111827' },
+        ],
+        comments: [],
+      },
+      onCommit,
+    });
+    try {
+      await controller.init();
+      host.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 150, clientY: 120 }));
+      const editor = editorIn(host);
+      expect(editor).toBeInstanceOf(HTMLTextAreaElement);
+      expect(editor?.value).toBe('Original');
+
+      editor!.value = 'Hello 世界';
+      fireEscape(editor!);
+      expect(editorIn(host)).toBeNull();
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(onCommit).toHaveBeenCalledWith({ vectors: [expect.objectContaining({ id: 'text-1', content: 'Hello 世界' })] });
+      const node = controller.getScene().vectors.find((vector) => vector.id === 'text-1');
+      expect(node && 'content' in node ? node.content : undefined).toBe('Hello 世界');
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+
+  it('commits sticky content and its text alias when clicking elsewhere', async () => {
+    const host = setupHost();
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const onCommit = vi.fn();
+    const controller = new CanvasController(host, {
+      tool: 'select',
+      scene: {
+        pages: [{ id: 'board', name: 'Board' }],
+        activePageId: 'board',
+        artboards: [],
+        vectors: [
+          { id: 'sticky-1', kind: 'sticky', x: 100, y: 100, width: 180, height: 140, content: 'old', text: 'old', paperColor: '#fde68a' },
+        ],
+        comments: [],
+      },
+      onCommit,
+    });
+    try {
+      await controller.init();
+      host.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 150, clientY: 150 }));
+      const editor = editorIn(host);
+      expect(editor?.value).toBe('old');
+      editor!.value = 'new note';
+      firePointer(host, 'pointerdown', 500, 400);
+      expect(editorIn(host)).toBeNull();
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(onCommit).toHaveBeenCalledWith({ vectors: [expect.objectContaining({ id: 'sticky-1', content: 'new note', text: 'new note' })] });
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+
+  it('emits no commit when the value is unchanged', async () => {
+    const host = setupHost();
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const onCommit = vi.fn();
+    const controller = new CanvasController(host, {
+      tool: 'select',
+      scene: {
+        pages: [{ id: 'board', name: 'Board' }],
+        activePageId: 'board',
+        artboards: [],
+        vectors: [
+          { id: 'text-1', kind: 'text', x: 100, y: 100, width: 200, height: 40, content: 'same', fontSize: 24, fontWeight: 500, color: '#111827' },
+        ],
+        comments: [],
+      },
+      onCommit,
+    });
+    try {
+      await controller.init();
+      host.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 150, clientY: 120 }));
+      const editor = editorIn(host);
+      expect(editor).toBeInstanceOf(HTMLTextAreaElement);
+      fireEscape(editor!);
+      expect(editorIn(host)).toBeNull();
+      expect(onCommit).not.toHaveBeenCalled();
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+
+  it('does not open the editor in readOnly mode', async () => {
+    const host = setupHost();
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const controller = new CanvasController(host, {
+      readOnly: true,
+      tool: 'select',
+      scene: {
+        pages: [{ id: 'board', name: 'Board' }],
+        activePageId: 'board',
+        artboards: [],
+        vectors: [
+          { id: 'text-1', kind: 'text', x: 100, y: 100, width: 200, height: 40, content: 'locked', fontSize: 24, fontWeight: 500, color: '#111827' },
+        ],
+        comments: [],
+      },
+    });
+    try {
+      await controller.init();
+      host.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 150, clientY: 120 }));
+      expect(editorIn(host)).toBeNull();
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+
+  it('deletes a text node whose content is cleared', async () => {
+    const host = setupHost();
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const onCommit = vi.fn();
+    const controller = new CanvasController(host, {
+      tool: 'select',
+      scene: {
+        pages: [{ id: 'board', name: 'Board' }],
+        activePageId: 'board',
+        artboards: [],
+        vectors: [
+          { id: 'text-1', kind: 'text', x: 100, y: 100, width: 200, height: 40, content: 'bye', fontSize: 24, fontWeight: 500, color: '#111827' },
+        ],
+        comments: [],
+      },
+      onCommit,
+    });
+    try {
+      await controller.init();
+      host.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 150, clientY: 120 }));
+      const editor = editorIn(host)!;
+      editor.value = '   ';
+      fireEscape(editor);
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(onCommit).toHaveBeenCalledWith({ deletedVectorIds: ['text-1'] });
+      expect(controller.getScene().vectors.find((vector) => vector.id === 'text-1')).toBeUndefined();
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+
+  it('ignores Escape while an IME composition is active', async () => {
+    const host = setupHost();
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const onCommit = vi.fn();
+    const controller = new CanvasController(host, {
+      tool: 'select',
+      scene: {
+        pages: [{ id: 'board', name: 'Board' }],
+        activePageId: 'board',
+        artboards: [],
+        vectors: [
+          { id: 'text-1', kind: 'text', x: 100, y: 100, width: 200, height: 40, content: 'ime', fontSize: 24, fontWeight: 500, color: '#111827' },
+        ],
+        comments: [],
+      },
+      onCommit,
+    });
+    try {
+      await controller.init();
+      host.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 150, clientY: 120 }));
+      const editor = editorIn(host)!;
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'isComposing', { value: true });
+      editor.dispatchEvent(event);
+      expect(editorIn(host)).not.toBeNull();
+      expect(onCommit).not.toHaveBeenCalled();
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+
+  it('opens the editor automatically after drawing a sticky', async () => {
+    const host = setupHost();
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const onCommit = vi.fn();
+    const controller = new CanvasController(host, {
+      tool: 'sticky',
+      scene: { pages: [{ id: 'board', name: 'Board' }], activePageId: 'board', artboards: [], vectors: [], comments: [] },
+      onCommit,
+    });
+    try {
+      await controller.init();
+      firePointer(host, 'pointerdown', 300, 300);
+      firePointer(host, 'pointerup', 300, 300);
+      const editor = editorIn(host);
+      expect(editor).toBeInstanceOf(HTMLTextAreaElement);
+      editor!.value = 'fresh note';
+      fireEscape(editor!);
+      expect(onCommit).toHaveBeenCalledTimes(2);
+      const created = onCommit.mock.calls[0][0].vectors[0];
+      expect(created.kind).toBe('sticky');
+      expect(onCommit.mock.calls[1][0]).toEqual({ vectors: [expect.objectContaining({ id: created.id, content: 'fresh note' })] });
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+
+  it('closes the editor without committing when setScene drops the node', async () => {
+    const host = setupHost();
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const onCommit = vi.fn();
+    const controller = new CanvasController(host, {
+      tool: 'select',
+      scene: {
+        pages: [{ id: 'board', name: 'Board' }],
+        activePageId: 'board',
+        artboards: [],
+        vectors: [
+          { id: 'text-1', kind: 'text', x: 100, y: 100, width: 200, height: 40, content: 'gone', fontSize: 24, fontWeight: 500, color: '#111827' },
+        ],
+        comments: [],
+      },
+      onCommit,
+    });
+    try {
+      await controller.init();
+      host.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 150, clientY: 120 }));
+      const editor = editorIn(host)!;
+      editor.value = 'unsaved';
+      controller.setScene({ pages: [{ id: 'board', name: 'Board' }], activePageId: 'board', artboards: [], vectors: [], comments: [] });
+      expect(editorIn(host)).toBeNull();
+      expect(onCommit).not.toHaveBeenCalled();
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+});

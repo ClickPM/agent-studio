@@ -368,7 +368,7 @@ export function WhiteboardEditor({ artifact, comments, revision, api, readOnly =
           onCommit={readOnly ? undefined : (patch) => { void commit(patch); }}
           onCommentClick={readOnly ? undefined : () => { store.setDrawer('comments', true); }}
         />
-        {!readOnly ? <div className="canvas-hint">Every gesture is committed to <code>db/board/items.json</code> · Delete removes selection</div> : null}
+        {!readOnly ? <div className="canvas-hint">Every gesture is committed to <code>db/board/items.json</code> · Double-click text to edit · Delete removes selection</div> : null}
       </div>
       {!readOnly ? (
         <aside className="whiteboard-export-rail">

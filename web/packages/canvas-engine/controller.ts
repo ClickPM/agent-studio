@@ -291,6 +291,7 @@ export class CanvasController {
   private destroyed = false;
   private resizeObserver: ResizeObserver | null = null;
   private zoomEndTimer: ReturnType<typeof setTimeout> | null = null;
+  private textEditor: { id: string; element: HTMLTextAreaElement; original: string } | null = null;
 
   constructor(host: HTMLElement, options: CanvasControllerOptions = {}) {
     this.host = host;
@@ -428,6 +429,20 @@ export class CanvasController {
     if (event.key === 'Escape') {
       this.cancelGesture();
     }
+    if (
+      event.key === 'Enter' &&
+      !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+      !this.readOnly &&
+      this.tool === 'select' &&
+      !this.isEditableTarget(event.target) &&
+      this.selection.size === 1
+    ) {
+      const id = [...this.selection][0];
+      const node = this.scene.vectors.find((vector) => vector.id === id);
+      if (node && (node.kind === 'sticky' || node.kind === 'text') && this.editText(id)) {
+        event.preventDefault();
+      }
+    }
   };
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
@@ -499,6 +514,7 @@ export class CanvasController {
 
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (this.destroyed || event.button > 1) return;
+    if (this.textEditor) this.finishTextEdit(true);
     const screen = this.screenPoint(event);
     const world = this.screenToWorld(screen);
     this.capturePointer(event.pointerId);
@@ -743,6 +759,9 @@ export class CanvasController {
       this.destroyPreview();
       this.rebuildScene();
       this.setGesture(null);
+      if (node && (node.kind === 'sticky' || node.kind === 'text')) {
+        this.editText(node.id, { selectAll: true });
+      }
     }
     this.requestRender();
   };
@@ -780,6 +799,18 @@ export class CanvasController {
 
   private readonly onDoubleClick = (event: MouseEvent): void => {
     const world = this.screenToWorld(this.screenPoint(event));
+    if (!this.readOnly && this.tool === 'select' && !this.spacePressed) {
+      const hit = this.spatial.hitTest(world);
+      if (
+        hit &&
+        hit.kind === 'vector' &&
+        (hit.node.kind === 'sticky' || hit.node.kind === 'text') &&
+        this.editText(hit.nodeId)
+      ) {
+        event.preventDefault();
+        return;
+      }
+    }
     const artboards = [...this.scene.artboards]
       .filter((artboard) => !artboard.hidden && rectContainsPoint(artboard, world))
       .sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0));
@@ -946,6 +977,160 @@ export class CanvasController {
       author: 'You',
       pageId: this.scene.activePageId,
     };
+  }
+
+  editText(id: string, options: { selectAll?: boolean } = {}): boolean {
+    if (this.destroyed || this.readOnly) return false;
+    const node = this.scene.vectors.find((vector) => vector.id === id);
+    if (!node || (node.kind !== 'sticky' && node.kind !== 'text') || node.locked || node.hidden) return false;
+    if (this.textEditor) this.finishTextEdit(true);
+
+    const element = document.createElement('textarea');
+    element.className = 'canvas-engine-text-editor';
+    element.setAttribute('aria-label', 'Edit text');
+    element.spellcheck = false;
+    element.rows = 1;
+    element.value = node.kind === 'sticky' ? node.content ?? node.text ?? '' : node.content;
+    const style = element.style;
+    style.position = 'absolute';
+    style.left = '0';
+    style.top = '0';
+    style.margin = '0';
+    style.border = '0';
+    style.outline = 'none';
+    style.resize = 'none';
+    style.overflow = 'hidden';
+    style.background = 'transparent';
+    style.boxSizing = 'border-box';
+    style.whiteSpace = 'pre-wrap';
+    style.overflowWrap = 'break-word';
+    style.transformOrigin = '0 0';
+    style.zIndex = '2';
+    style.pointerEvents = 'auto';
+    style.opacity = String(node.opacity ?? 1);
+    this.host.appendChild(element);
+    this.applyTextEditorStyle(element, node);
+
+    const stop = (event: Event): void => event.stopPropagation();
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'dblclick', 'contextmenu']) {
+      element.addEventListener(type, stop);
+    }
+    element.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape' || (event.key === 'Enter' && (event.metaKey || event.ctrlKey))) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.finishTextEdit(true);
+      }
+    });
+    element.addEventListener('blur', () => {
+      if (typeof document.hasFocus === 'function' && !document.hasFocus()) return;
+      this.finishTextEdit(true);
+    });
+    element.addEventListener('input', () => {
+      const current = this.scene.vectors.find((vector) => vector.id === id);
+      if (!current || current.kind !== 'text') return;
+      element.style.height = 'auto';
+      element.style.height = `${Math.max(current.height, element.scrollHeight)}px`;
+    });
+
+    this.textEditor = { id, element, original: element.value };
+    this.selection.clear();
+    this.selection.add(id);
+    this.emitSelection();
+    this.redrawDisplay(node);
+    this.layoutTextEditor();
+    element.focus({ preventScroll: true });
+    if (options.selectAll) element.select();
+    else element.setSelectionRange(element.value.length, element.value.length);
+    this.requestRender();
+    return true;
+  }
+
+  private applyTextEditorStyle(element: HTMLTextAreaElement, node: StickyNode | TextNode): void {
+    const style = element.style;
+    if (node.kind === 'sticky') {
+      const fontSize = node.fontSize ?? 16;
+      const color = node.textColor ?? '#78350f';
+      style.fontFamily = 'Inter, system-ui, sans-serif';
+      style.fontSize = `${fontSize}px`;
+      style.fontWeight = '';
+      style.lineHeight = `${fontSize * 1.35}px`;
+      style.color = color;
+      style.textAlign = 'left';
+      style.padding = '12px';
+      style.width = `${node.width}px`;
+      style.height = `${node.height}px`;
+      style.caretColor = color;
+    } else {
+      const color = node.color ?? '#111827';
+      style.fontFamily = node.fontFamily ?? 'Inter, system-ui, sans-serif';
+      style.fontSize = `${node.fontSize}px`;
+      style.fontWeight = String(node.fontWeight);
+      style.lineHeight = `${node.lineHeight ?? node.fontSize * 1.25}px`;
+      style.color = color;
+      style.textAlign = node.align ?? 'left';
+      style.padding = '0';
+      style.width = `${Math.max(20, node.width)}px`;
+      element.style.height = 'auto';
+      element.style.height = `${Math.max(node.height, element.scrollHeight)}px`;
+      style.caretColor = color;
+    }
+  }
+
+  private finishTextEdit(commit: boolean): void {
+    const editor = this.textEditor;
+    if (!editor) return;
+    this.textEditor = null;
+    const node = this.scene.vectors.find((vector) => vector.id === editor.id);
+    let fit = 0;
+    if (node?.kind === 'text') {
+      editor.element.style.height = 'auto';
+      const lineHeight = node.lineHeight ?? node.fontSize * 1.25;
+      fit = Math.max(lineHeight, editor.element.scrollHeight);
+    }
+    const value = editor.element.value;
+    editor.element.remove();
+
+    if (commit && !this.readOnly && node && value !== editor.original) {
+      if (node.kind === 'text' && value.trim() === '') {
+        this.scene.vectors = this.scene.vectors.filter((vector) => vector.id !== node.id);
+        for (const frame of this.scene.vectors) {
+          if (frame.kind === 'frame') frame.children = frame.children.filter((child) => child !== node.id);
+        }
+        this.selection.delete(node.id);
+        this.emitSelection();
+        this.rebuildScene();
+        this.callbacks.onCommit?.({ deletedVectorIds: [node.id] });
+      } else {
+        if (node.kind === 'sticky') {
+          node.content = value;
+          if ('text' in node) node.text = value;
+        } else if (node.kind === 'text') {
+          node.content = value;
+          node.height = Math.max(node.height, fit);
+        }
+        this.redrawDisplay(node);
+        this.rebuildSpatialIndex();
+        this.callbacks.onCommit?.({ vectors: [node] });
+      }
+    } else if (node) {
+      this.redrawDisplay(node);
+    }
+    this.requestRender();
+  }
+
+  private layoutTextEditor(): void {
+    const editor = this.textEditor;
+    if (!editor) return;
+    const node = this.scene.vectors.find((vector) => vector.id === editor.id);
+    if (!node) {
+      this.finishTextEdit(false);
+      return;
+    }
+    const origin = displayOrigin(node);
+    const screen = this.worldToScreen(origin);
+    editor.element.style.transform = `translate(${screen.x}px, ${screen.y}px) scale(${this.camera.zoom}) rotate(${node.rotation ?? 0}deg)`;
   }
 
   private deleteSelection(): void {
@@ -1237,6 +1422,7 @@ export class CanvasController {
     graphics.roundRect(4, 6, node.width, node.height, 3).fill({ color: 0x0f172a, alpha: 0.1 });
     graphics.roundRect(0, 0, node.width, node.height, 3).fill(parseColor(node.paperColor ?? node.color, 0xfde68a).color);
     container.addChild(graphics);
+    if (this.textEditor?.id === node.id) return;
     const text = new Text({
       text: node.content ?? node.text ?? '',
       style: {
@@ -1244,6 +1430,7 @@ export class CanvasController {
         fontSize: node.fontSize ?? 16,
         fill: parseColor(node.textColor, 0x78350f).color,
         wordWrap: true,
+        breakWords: true,
         wordWrapWidth: Math.max(20, node.width - 24),
         lineHeight: (node.fontSize ?? 16) * 1.35,
       },
@@ -1253,6 +1440,7 @@ export class CanvasController {
   }
 
   private drawText(container: Container, node: TextNode): void {
+    if (this.textEditor?.id === node.id) return;
     const text = new Text({
       text: node.content,
       style: {
@@ -1263,6 +1451,7 @@ export class CanvasController {
         align: node.align ?? 'left',
         lineHeight: node.lineHeight ?? node.fontSize * 1.25,
         wordWrap: true,
+        breakWords: true,
         wordWrapWidth: Math.max(20, node.width),
       },
     });
@@ -1380,6 +1569,7 @@ export class CanvasController {
     } else {
       this.drawCanvas2D();
     }
+    this.layoutTextEditor();
     if (this.cameraDirty) {
       this.cameraDirty = false;
       this.callbacks.onCameraChange?.({ ...this.camera });
@@ -1609,16 +1799,20 @@ export class CanvasController {
       case 'sticky':
         context.fillStyle = node.paperColor ?? node.color ?? '#fde68a';
         context.fillRect(node.x, node.y, node.width, node.height);
-        context.fillStyle = node.textColor ?? '#78350f';
-        context.font = `${node.fontSize ?? 16}px Inter, system-ui, sans-serif`;
-        context.fillText(node.content ?? node.text ?? '', node.x + 12, node.y + 24, node.width - 24);
+        if (this.textEditor?.id !== node.id) {
+          context.fillStyle = node.textColor ?? '#78350f';
+          context.font = `${node.fontSize ?? 16}px Inter, system-ui, sans-serif`;
+          context.fillText(node.content ?? node.text ?? '', node.x + 12, node.y + 24, node.width - 24);
+        }
         break;
       case 'text':
-        context.fillStyle = node.color;
-        context.font = `${node.fontWeight} ${node.fontSize}px ${node.fontFamily ?? 'Inter, system-ui, sans-serif'}`;
-        context.textAlign = node.align ?? 'left';
-        const textX = node.align === 'center' ? node.x + node.width / 2 : node.align === 'right' ? node.x + node.width : node.x;
-        context.fillText(node.content, textX, node.y + node.fontSize);
+        if (this.textEditor?.id !== node.id) {
+          context.fillStyle = node.color;
+          context.font = `${node.fontWeight} ${node.fontSize}px ${node.fontFamily ?? 'Inter, system-ui, sans-serif'}`;
+          context.textAlign = node.align ?? 'left';
+          const textX = node.align === 'center' ? node.x + node.width / 2 : node.align === 'right' ? node.x + node.width : node.x;
+          context.fillText(node.content, textX, node.y + node.fontSize);
+        }
         break;
       case 'image':
         this.drawImage2D(context, node);
@@ -1701,15 +1895,25 @@ export class CanvasController {
       if (!this.findNode(id)) this.selection.delete(id);
     }
     this.rebuildScene();
+    if (this.textEditor) {
+      const node = this.scene.vectors.find((vector) => vector.id === this.textEditor?.id);
+      if (!node || (node.kind !== 'sticky' && node.kind !== 'text')) {
+        this.finishTextEdit(false);
+      } else {
+        this.applyTextEditorStyle(this.textEditor.element, node);
+      }
+    }
     this.requestRender();
   }
 
   setTool(tool: CanvasTool): void {
+    if (this.textEditor && tool !== this.tool) this.finishTextEdit(true);
     this.tool = tool;
     this.updateCursor();
   }
 
   setReadOnly(readOnly: boolean): void {
+    if (readOnly) this.finishTextEdit(false);
     this.readOnly = readOnly;
     if (readOnly) {
       if (this.gesture && this.gesture.type !== 'pan') {
@@ -1819,6 +2023,7 @@ export class CanvasController {
 
   destroy(): void {
     if (this.destroyed) return;
+    this.finishTextEdit(true);
     this.destroyed = true;
     if (this.renderHandle) cancelAnimationFrame(this.renderHandle);
     if (this.zoomEndTimer) clearTimeout(this.zoomEndTimer);
