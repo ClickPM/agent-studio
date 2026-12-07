@@ -43,6 +43,8 @@ describe('workbench router and query-param state machine', () => {
   it('parses home, project, login, and artifact routes', () => {
     expect(parseRoute('/', '')).toEqual({ kind: 'home' });
     expect(parseRoute('/p/brand', '')).toEqual({ kind: 'project', slug: 'brand' });
+    expect(parseRoute('/s/abc123_XYZ-9', '')).toEqual({ kind: 'shared', token: 'abc123_XYZ-9' });
+    expect(parseRoute('/s/abc123/', '')).toEqual({ kind: 'shared', token: 'abc123' });
     expect(parseRoute('/login', '?next=%2Fa%2Fabc%3Fpanel%3Dhistory')).toEqual({
       kind: 'login',
       next: '/a/abc?panel=history',

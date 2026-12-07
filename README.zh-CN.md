@@ -242,7 +242,7 @@ studio mcp [--server URL] [--token-file PATH] [--agent NAME] [--prefer-embedded]
 
 ## `studio_*` MCP 工作流
 
-Agent 初始化 MCP 会话时，服务端会通过 `initialize.result.instructions` 下发权威使用说明，并暴露 17 个强类型 `studio_*` 工具——无需在本地维护 Skill 文件。
+Agent 初始化 MCP 会话时，服务端会通过 `initialize.result.instructions` 下发权威使用说明，并暴露 18 个强类型 `studio_*` 工具——无需在本地维护 Skill 文件。
 
 ### 标准创作闭环
 
@@ -275,6 +275,7 @@ Agent 初始化 MCP 会话时，服务端会通过 `initialize.result.instructio
 | `studio_comments` | 管理带锚点的评审批注（`list`、`add`、`reply`、`resolve`、`pending`） |
 | `studio_project` | 列出、创建或更新项目（支持设置或清除项目默认 `design_system_id`） |
 | `studio_design_system` | 查询 DS 状态（`status`）、生成 CSS/`DESIGN.md`（`generate`）、安装/同步 DS（`install`）或从网页提取 Token（`taste`） |
+| `studio_share` | 为产物的最新（HEAD）版本创建、列出或撤销只读分享链接（`create`、`list`、`revoke`） |
 
 ---
 
@@ -326,6 +327,9 @@ studio open <id> [--prefer-embedded] [--json]
 studio check <id> [--version N] [--json]
 studio history <id> [--limit N] [--before N] [--from A --to B] [--json]
 studio rollback <id> <version> [--base-version N] [--message MSG] [--json]
+studio share create <id> [--expires-in-hours N] [--label TEXT] [--json]
+studio share list <id> [--json]
+studio share revoke <id> <shareId> [--json]
 
 # Design System、截图与导出
 studio ds generate <ds-id> [--json]
@@ -353,6 +357,16 @@ studio version
 - **实时画布（`/a/{id}`）**：预览与编辑全部 9 类产物。顶栏展示项目面包屑、版本徽标（`v{n} · token · agent · 相对时间`），在安装 Design System 时还会显示 DS 状态徽标，过期时支持一键同步到最新 DS 版本。
 - **跟随 Agent 模式**：全局顶栏提供“跟随”开关（默认开启，记忆在 `localStorage` 中），使当前标签页自动跟随各项目中的最新 Agent 写入。若新版本落在当前产物上，仅刷新沙箱预览 iframe URL，不会整页重载。关闭开关即可固定停留在当前产物。
 - **版本历史、对比与回滚（`?panel=history`）**：打开历史抽屉查看每次提交的类型、消息、Token、Agent 署名与增删改统计（同一作者 5 分钟内的连续提交自动折叠为可展开分组）。点击任意版本可只读预览（`?v=N`），勾选任意两个版本可查看并排或统一行级文本差异（`?panel=history&from=A&to=B`），并可通过页内确认框安全回滚到历史版本。
+
+---
+
+## 分享链接（Sharing）
+
+已鉴权用户（`admin` 或 `agent` 角色）可以通过工作台顶栏的 **Share** 按钮、CLI（`studio share create <id> [--expires-in-hours N] [--label s]`）、REST API（`POST /api/artifacts/{id}/shares`）或 `studio_share` MCP 工具，为任意产物生成只读分享链接。
+
+- **免登录只读访问**：拿到 `<public-origin>/s/<token>` 链接的任何人都可以无需登录直接只读查看产物（不依赖也不设置 Cookie）。白板支持平移、缩放与适配视口但禁止修改；文档支持切换标签页只读浏览；带 HTML 入口的类型（`page`、`design`、`slides`、`motion`、`design-system`）通过沙箱化的内容源 iframe 渲染预览。
+- **仅展示最新（HEAD）版本**：分享链接始终指向产物的当前最新版本并自动轮询刷新，绝不暴露历史版本、评审批注、项目元数据或认证 Token。
+- **随时撤销与过期控制**：分享 Token 为 32 字节随机值，数据库仅保存其 SHA-256 哈希，明文 URL 仅在创建时展示一次。可设置 1–8760 小时有效期，也可随时通过 Share 弹窗、`studio share revoke <id> <shareId>`、`DELETE /api/artifacts/{id}/shares/{shareId}` 或 `studio_share(action="revoke")` 立即撤销；软删除产物也会使该产物的分享链接失效。
 
 ---
 

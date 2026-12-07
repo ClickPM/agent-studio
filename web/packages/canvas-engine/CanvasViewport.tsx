@@ -26,6 +26,7 @@ export interface CanvasViewportHandle {
   setCamera: (camera: CameraState) => void;
   getCamera: () => CameraState;
   zoomToFit: (padding?: number) => void;
+  zoomToFitWidth: (padding?: number) => void;
   focusRect: (rect: Rect, padding?: number, zoom?: number) => void;
   setSelection: (ids: readonly string[]) => void;
   getSelection: () => string[];
@@ -34,6 +35,7 @@ export interface CanvasViewportHandle {
 export interface CanvasViewportProps extends CanvasControllerCallbacks {
   scene: CanvasScene;
   tool?: CanvasTool;
+  readOnly?: boolean;
   camera?: CameraState;
   className?: string;
   style?: CSSProperties;
@@ -68,6 +70,7 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
     const {
       scene,
       tool = 'select',
+      readOnly = false,
       camera,
       className,
       style,
@@ -86,6 +89,7 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
     const controllerRef = useRef<CanvasController | null>(null);
     const sceneRef = useRef(scene);
     const toolRef = useRef(tool);
+    const readOnlyRef = useRef(readOnly);
     const cameraRef = useRef(camera);
     const callbacksRef = useRef(callbacks);
     const artboardUrlRef = useRef(artboardUrl);
@@ -100,6 +104,7 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
 
     sceneRef.current = scene;
     toolRef.current = tool;
+    readOnlyRef.current = readOnly;
     cameraRef.current = camera;
     callbacksRef.current = callbacks;
     artboardUrlRef.current = artboardUrl;
@@ -125,6 +130,7 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
         setCamera: (nextCamera) => controllerRef.current?.setCamera(nextCamera),
         getCamera: () => controllerRef.current?.getCamera() ?? { x: 0, y: 0, zoom: 1 },
         zoomToFit: (padding) => controllerRef.current?.zoomToFit(padding),
+        zoomToFitWidth: (padding) => controllerRef.current?.zoomToFitWidth(padding),
         focusRect: (rect, padding, zoom) => controllerRef.current?.focusRect(rect, padding, zoom),
         setSelection: (ids) => controllerRef.current?.setSelection(ids),
         getSelection: () => controllerRef.current?.getSelection() ?? [],
@@ -142,6 +148,7 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
       const controller = new CanvasController(host, {
         scene: sceneRef.current,
         tool: toolRef.current,
+        readOnly: readOnlyRef.current,
         camera: cameraRef.current,
         gridSize,
         snapThreshold,
@@ -284,6 +291,10 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
     useEffect(() => {
       controllerRef.current?.setTool(tool);
     }, [tool]);
+
+    useEffect(() => {
+      controllerRef.current?.setReadOnly(readOnly);
+    }, [readOnly]);
 
     useEffect(() => {
       if (camera) controllerRef.current?.setCamera(camera);

@@ -91,6 +91,37 @@ export interface ContentUrlResult {
   expiresAt: string;
 }
 
+export interface ShareRecord {
+  id: string;
+  label: string;
+  tokenHint: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  active: boolean;
+}
+
+export interface CreateShareResult {
+  share: ShareRecord;
+  url: string;
+}
+
+export interface SharedArtifactResult {
+  artifact: {
+    id: string;
+    type: string;
+    title: string;
+    currentVersion: number;
+    updatedAt: string;
+  };
+  version: {
+    number: number;
+    createdAt: string;
+  };
+  contentUrl?: string;
+}
+
 export interface EventActor {
   actor: string;
   tokenName: string;
@@ -289,6 +320,9 @@ export interface StudioClient {
   installDesignSystem: (id: string, input?: string | { designSystemId?: string; baseVersion?: number }) => Promise<PublishResult>;
   extractTaste: (id: string, url: string, applyToTokens?: boolean) => Promise<TasteResult>;
   exportArtifact: (id: string, format: string, options?: Record<string, unknown>) => Promise<ExportResultRecord>;
+  createShare: (id: string, input?: { expiresInHours?: number; label?: string }) => Promise<CreateShareResult>;
+  listShares: (id: string) => Promise<{ shares: ShareRecord[] }>;
+  revokeShare: (id: string, shareId: string) => Promise<{ share: ShareRecord }>;
 }
 
 export function createStudioClient(base = API_BASE): StudioClient {
@@ -364,6 +398,9 @@ export function createStudioClient(base = API_BASE): StudioClient {
     },
     extractTaste: (id, url, applyToTokens = false) => post(artifactPath(id, '/taste'), { url, applyToTokens }),
     exportArtifact: (id, format, options = {}) => post(artifactPath(id, '/export'), { format, ...options }),
+    createShare: (id, input = {}) => post(artifactPath(id, '/shares'), input),
+    listShares: (id) => request(base, artifactPath(id, '/shares')),
+    revokeShare: (id, shareId) => request(base, artifactPath(id, `/shares/${encodeURIComponent(shareId)}`), { method: 'DELETE' }),
   };
 }
 
@@ -426,6 +463,59 @@ export function createEditorAPI(
     exportArtifact: (format, opts) => studioClient.exportArtifact(artifactId, format, opts),
     fileUrl: (relPath, opts) => buildContentFileUrl(contentBaseUrl, relPath, opts),
     addComment: async (body, anchor) => (await studioClient.addComment(artifactId, { body, anchor })).comment,
+  };
+}
+
+function sharePath(token: string, suffix = ''): string {
+  return `/api/share/${encodeURIComponent(token)}${suffix}`;
+}
+
+function contentBaseFromContentUrl(contentUrl: string): string {
+  if (!contentUrl) return '';
+  const match = contentUrl.match(/^(.*\/v\d+\/)/);
+  if (match) return match[1];
+  return contentUrl.endsWith('/') ? contentUrl : `${contentUrl}/`;
+}
+
+export function fetchSharedArtifact(token: string, base = API_BASE): Promise<SharedArtifactResult> {
+  return request<SharedArtifactResult>(base, sharePath(token), {
+    credentials: 'omit',
+    skipUnauthorizedHandler: true,
+  });
+}
+
+export function createSharedEditorAPI(token: string, contentUrl = '', base = API_BASE): EditorAPI {
+  const rejectReadOnly = (): Promise<never> => Promise.reject(new Error('Read-only share'));
+  const shareRequest = <T>(path: string): Promise<T> =>
+    request<T>(base, path, {
+      credentials: 'omit',
+      skipUnauthorizedHandler: true,
+    });
+  const contentBaseUrl = contentBaseFromContentUrl(contentUrl);
+
+  return {
+    readFile: async (path) => (await shareRequest<FileContentResult>(sharePath(token, `/file${query({ path })}`))).content,
+    writeFile: () => rejectReadOnly(),
+    listFiles: async () => (await shareRequest<{ version: number; files: FileMetaRecord[] }>(sharePath(token, '/files'))).files.map((file) => file.path),
+    patchDC: () => rejectReadOnly(),
+    getData: async <T = unknown>(path: string): Promise<T> => {
+      const result = await shareRequest<{ value?: T; entries?: unknown }>(sharePath(token, `/data${query({ path })}`));
+      return ('value' in result ? result.value : result) as T;
+    },
+    listData: async (dir) => {
+      const result = await shareRequest<{ entries?: Array<{ path: string; isDir: boolean; size: number }> }>(
+        sharePath(token, `/data${query({ path: dir })}`),
+      );
+      return result.entries ?? [];
+    },
+    setData: () => rejectReadOnly(),
+    patchData: () => rejectReadOnly(),
+    deleteData: () => rejectReadOnly(),
+    evalSheets: () => rejectReadOnly(),
+    importCSV: () => rejectReadOnly(),
+    exportArtifact: () => rejectReadOnly(),
+    fileUrl: (relPath, opts) => buildContentFileUrl(contentBaseUrl, relPath, opts),
+    addComment: () => rejectReadOnly(),
   };
 }
 

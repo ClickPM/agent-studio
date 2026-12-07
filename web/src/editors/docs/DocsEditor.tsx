@@ -145,7 +145,7 @@ function replaceSuggestionText(editor: Editor, originalText: string, suggestedTe
   return replaced;
 }
 
-export function DocsEditor({ artifact, comments, revision, api, onOpenExport, onSelectComment }: EditorProps) {
+export function DocsEditor({ artifact, comments, revision, api, readOnly = false, onOpenExport, onSelectComment }: EditorProps) {
   const [meta, setMeta] = useState<DocMeta | null>(null);
   const metaRef = useRef<DocMeta | null>(null);
   const [tabs, setTabs] = useState<Record<string, DocTab>>({});
@@ -235,6 +235,7 @@ export function DocsEditor({ artifact, comments, revision, api, onOpenExport, on
   }, [load, revision, saveState]);
 
   const saveContent = useCallback(async (id: string, content: JSONContent) => {
+    if (readOnly) return;
     const current = tabsRef.current[id];
     if (!current || JSON.stringify(current.content) === JSON.stringify(content)) return;
     const next = { ...current, content };
@@ -244,10 +245,11 @@ export function DocsEditor({ artifact, comments, revision, api, onOpenExport, on
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Unable to save document.');
     }
-  }, [queueTabSave, updateTabs]);
+  }, [queueTabSave, readOnly, updateTabs]);
 
   const switchTab = async (id: string) => {
     setActiveTabId(id);
+    if (readOnly) return;
     const current = metaRef.current;
     if (!current || current.activeTab === id) return;
     const next = { ...current, activeTab: id };
@@ -256,6 +258,7 @@ export function DocsEditor({ artifact, comments, revision, api, onOpenExport, on
   };
 
   const addTab = async () => {
+    if (readOnly) return;
     const current = metaRef.current;
     if (!current) return;
     const base = `tab-${Date.now().toString(36)}`;
@@ -274,7 +277,7 @@ export function DocsEditor({ artifact, comments, revision, api, onOpenExport, on
   };
 
   const renameCurrentTab = async () => {
-    if (!renameTab) return;
+    if (readOnly || !renameTab) return;
     const current = tabsRef.current[renameTab.id];
     if (!current || !renameTab.name.trim()) return;
     const next = { ...current, name: renameTab.name.trim() };
@@ -284,6 +287,7 @@ export function DocsEditor({ artifact, comments, revision, api, onOpenExport, on
   };
 
   const deleteTab = async (id: string) => {
+    if (readOnly) return;
     const current = metaRef.current;
     const tab = tabsRef.current[id];
     if (!current || !tab) return;
@@ -338,24 +342,32 @@ export function DocsEditor({ artifact, comments, revision, api, onOpenExport, on
       <style>{documentEditorCSS}</style>
       <header className="flex flex-wrap items-center gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-2">
         <div className="mr-2 min-w-0"><p className="truncate text-sm font-semibold">{meta.name || artifact.title}</p><p className="text-[11px] text-[var(--studio-ink-muted)]">{meta.tabs.length} tab{meta.tabs.length === 1 ? '' : 's'} · Rich text</p></div>
-        <div className="flex items-center gap-1.5">
-          {(['md', 'docx', 'pdf', 'html'] as const).map((format) => <button type="button" key={format} className={buttonClass} onClick={() => onOpenExport(format)}><Download className="h-3.5 w-3.5" />{format.toUpperCase()}</button>)}
-        </div>
-        <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-[var(--studio-ink-muted)]" role="status">{saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : <><CheckCircle2 className="h-3 w-3" />All changes saved</>}</span>
+        {!readOnly ? (
+          <>
+            <div className="flex items-center gap-1.5">
+              {(['md', 'docx', 'pdf', 'html'] as const).map((format) => <button type="button" key={format} className={buttonClass} onClick={() => onOpenExport(format)}><Download className="h-3.5 w-3.5" />{format.toUpperCase()}</button>)}
+            </div>
+            <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-[var(--studio-ink-muted)]" role="status">{saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : <><CheckCircle2 className="h-3 w-3" />All changes saved</>}</span>
+          </>
+        ) : null}
       </header>
       {error && <div className="border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">{error}</div>}
 
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-44 shrink-0 flex-col border-r border-[var(--studio-border)] bg-[var(--studio-surface)]" aria-label="Document tabs">
-          <div className="flex items-center justify-between border-b border-[var(--studio-border)] px-2 py-2"><span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--studio-ink-muted)]">Tabs</span><button type="button" className={iconButtonClass + ' h-6 w-6'} aria-label="Add document tab" onClick={() => void addTab()}><Plus className="h-3.5 w-3.5" /></button></div>
+          <div className="flex items-center justify-between border-b border-[var(--studio-border)] px-2 py-2"><span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--studio-ink-muted)]">Tabs</span>{!readOnly ? <button type="button" className={iconButtonClass + ' h-6 w-6'} aria-label="Add document tab" onClick={() => void addTab()}><Plus className="h-3.5 w-3.5" /></button> : null}</div>
           <div className="min-h-0 flex-1 space-y-1 overflow-auto p-2">
             {meta.tabs.map((id) => {
               const tab = tabs[id];
               const count = comments.filter((comment) => comment.anchor?.tabId === id).length;
               return <div key={id} className={`group flex items-center gap-1 rounded-md ${id === activeTabId ? 'bg-[var(--studio-surface-2)]' : 'hover:bg-[var(--studio-surface-2)]'}`}>
                 <button type="button" className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left text-xs" onClick={() => void switchTab(id)}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${id === activeTabId ? 'bg-[var(--studio-accent)]' : 'bg-transparent'}`} /><span className="truncate">{tab?.name ?? id}</span>{count > 0 && <span className="ml-auto rounded-full bg-[var(--studio-accent)] px-1.5 text-[10px] text-white">{count}</span>}</button>
-                <button type="button" className="hidden h-6 w-6 items-center justify-center rounded text-[var(--studio-ink-muted)] hover:text-[var(--studio-ink)] group-hover:flex" aria-label={`Rename ${tab?.name ?? id}`} onClick={() => setRenameTab({ id, name: tab?.name ?? id })}><Pencil className="h-3 w-3" /></button>
-                <button type="button" className="hidden h-6 w-6 items-center justify-center rounded text-[var(--studio-ink-muted)] hover:text-red-400 group-hover:flex" aria-label={`Delete ${tab?.name ?? id}`} onClick={() => void deleteTab(id)}><Trash2 className="h-3 w-3" /></button>
+                {!readOnly ? (
+                  <>
+                    <button type="button" className="hidden h-6 w-6 items-center justify-center rounded text-[var(--studio-ink-muted)] hover:text-[var(--studio-ink)] group-hover:flex" aria-label={`Rename ${tab?.name ?? id}`} onClick={() => setRenameTab({ id, name: tab?.name ?? id })}><Pencil className="h-3 w-3" /></button>
+                    <button type="button" className="hidden h-6 w-6 items-center justify-center rounded text-[var(--studio-ink-muted)] hover:text-red-400 group-hover:flex" aria-label={`Delete ${tab?.name ?? id}`} onClick={() => void deleteTab(id)}><Trash2 className="h-3 w-3" /></button>
+                  </>
+                ) : null}
               </div>;
             })}
           </div>
@@ -367,6 +379,7 @@ export function DocsEditor({ artifact, comments, revision, api, onOpenExport, on
           api={api}
           comments={tabComments}
           saveState={saveState}
+          readOnly={readOnly}
           onSave={saveContent}
           onAddSuggestion={addSuggestion}
           onResolveSuggestion={resolveSuggestion}
@@ -374,16 +387,17 @@ export function DocsEditor({ artifact, comments, revision, api, onOpenExport, on
         />
       </div>
 
-      {renameTab && <Modal title="Rename tab" onClose={() => setRenameTab(null)}><input autoFocus className={inputClass} value={renameTab.name} onChange={(event) => setRenameTab({ ...renameTab, name: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter') void renameCurrentTab(); }} /><div className="mt-3 flex justify-end gap-2"><button type="button" className={buttonClass} onClick={() => setRenameTab(null)}>Cancel</button><button type="button" className={buttonClass + ' border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white'} disabled={!renameTab.name.trim()} onClick={() => void renameCurrentTab()}>Save name</button></div></Modal>}
+      {!readOnly && renameTab && <Modal title="Rename tab" onClose={() => setRenameTab(null)}><input autoFocus className={inputClass} value={renameTab.name} onChange={(event) => setRenameTab({ ...renameTab, name: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter') void renameCurrentTab(); }} /><div className="mt-3 flex justify-end gap-2"><button type="button" className={buttonClass} onClick={() => setRenameTab(null)}>Cancel</button><button type="button" className={buttonClass + ' border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white'} disabled={!renameTab.name.trim()} onClick={() => void renameCurrentTab()}>Save name</button></div></Modal>}
     </section>
   );
 }
 
-function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onResolveSuggestion, onSelectComment }: {
+function DocCanvas({ tab, api, comments, saveState, readOnly = false, onSave, onAddSuggestion, onResolveSuggestion, onSelectComment }: {
   tab: DocTab;
   api: EditorAPI;
   comments: CommentRecord[];
   saveState: SaveState;
+  readOnly?: boolean;
   onSave: (id: string, content: JSONContent) => Promise<void>;
   onAddSuggestion: (originalText: string, suggestedText: string, range?: { from: number; to: number }) => Promise<void>;
   onResolveSuggestion: (id: string, status: 'accepted' | 'rejected') => Promise<void>;
@@ -411,6 +425,7 @@ function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onR
       TableHeader,
     ],
     content: tab.content,
+    editable: !readOnly,
     editorProps: {
       attributes: {
         class: 'docs-editor-content min-h-full px-10 py-8 outline-none',
@@ -418,6 +433,7 @@ function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onR
       },
     },
     onUpdate: ({ editor: currentEditor }) => {
+      if (readOnly) return;
       dirtyRef.current = true;
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(() => {
@@ -427,10 +443,17 @@ function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onR
       }, 500);
     },
     onSelectionUpdate: ({ editor: currentEditor }) => {
+      if (readOnly) return;
       const { from, to } = currentEditor.state.selection;
       setSelectionText(from === to ? '' : currentEditor.state.doc.textBetween(from, to, ' '));
     },
-  }, [tab.id]);
+  }, [tab.id, readOnly]);
+
+  useEffect(() => {
+    if (editor && !editor.isDestroyed && editor.isEditable !== !readOnly) {
+      editor.setEditable(!readOnly, false);
+    }
+  }, [editor, readOnly]);
 
   useEffect(() => {
     dirtyRef.current = false;
@@ -439,12 +462,12 @@ function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onR
         clearTimeout(saveTimer.current);
         saveTimer.current = null;
       }
-      if (dirtyRef.current && editor && !editor.isDestroyed) {
+      if (!readOnly && dirtyRef.current && editor && !editor.isDestroyed) {
         dirtyRef.current = false;
         void onSaveRef.current(tab.id, editor.getJSON());
       }
     };
-  }, [editor, tab.id]);
+  }, [editor, readOnly, tab.id]);
 
   const text = editor?.getText() ?? '';
   const words = text.trim() ? text.trim().split(/\s+/).length : 0;
@@ -487,28 +510,30 @@ function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onR
   return (
     <div className="flex min-w-0 flex-1">
       <main className="flex min-w-0 flex-1 flex-col">
-        <div className="flex flex-wrap items-center gap-1 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5" role="toolbar" aria-label="Text formatting">
-          <ToolbarButton label="Heading 1" active={editor?.isActive('heading', { level: 1 })} onClick={() => editor?.chain().focus().toggleHeading({ level: 1 }).run()}><Heading1 className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Heading 2" active={editor?.isActive('heading', { level: 2 })} onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}><Heading2 className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Heading 3" active={editor?.isActive('heading', { level: 3 })} onClick={() => editor?.chain().focus().toggleHeading({ level: 3 }).run()}><Heading3 className="h-4 w-4" /></ToolbarButton>
-          <span className="mx-1 h-5 w-px bg-[var(--studio-border)]" />
-          <ToolbarButton label="Bold" active={editor?.isActive('bold')} onClick={() => editor?.chain().focus().toggleBold().run()}><Bold className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Italic" active={editor?.isActive('italic')} onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Inline code" active={editor?.isActive('code')} onClick={() => editor?.chain().focus().toggleCode().run()}><Code className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Bullet list" active={editor?.isActive('bulletList')} onClick={() => editor?.chain().focus().toggleBulletList().run()}><List className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Ordered list" active={editor?.isActive('orderedList')} onClick={() => editor?.chain().focus().toggleOrderedList().run()}><ListOrdered className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Blockquote" active={editor?.isActive('blockquote')} onClick={() => editor?.chain().focus().toggleBlockquote().run()}><Quote className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Code block" active={editor?.isActive('codeBlock')} onClick={() => editor?.chain().focus().toggleCodeBlock().run()}><Code className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Insert table" onClick={() => editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}><Table2 className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Highlight" active={editor?.isActive('highlight')} onClick={() => editor?.chain().focus().toggleHighlight().run()}><Highlighter className="h-4 w-4" /></ToolbarButton>
-          <span className="mx-1 h-5 w-px bg-[var(--studio-border)]" />
-          <ToolbarButton label="Undo" onClick={() => editor?.chain().focus().undo().run()}><Undo2 className="h-4 w-4" /></ToolbarButton>
-          <ToolbarButton label="Redo" onClick={() => editor?.chain().focus().redo().run()}><Redo2 className="h-4 w-4" /></ToolbarButton>
-          <span className="mx-1 h-5 w-px bg-[var(--studio-border)]" />
-          <button type="button" className={buttonClass} disabled={!selectionText.trim()} onClick={() => { setSuggestedText(selectionText); setShowSuggestionForm(true); }}><Sparkles className="h-3.5 w-3.5" />Suggest edit</button>
-          <button type="button" className={buttonClass} onClick={() => setShowComment(true)}><MessageSquare className="h-3.5 w-3.5" />Comment on selection</button>
-          <span className="ml-auto whitespace-nowrap px-1 text-[11px] text-[var(--studio-ink-muted)]">{words} words · {characters} chars · {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : 'Saved'}</span>
-        </div>
+        {!readOnly ? (
+          <div className="flex flex-wrap items-center gap-1 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5" role="toolbar" aria-label="Text formatting">
+            <ToolbarButton label="Heading 1" active={editor?.isActive('heading', { level: 1 })} onClick={() => editor?.chain().focus().toggleHeading({ level: 1 }).run()}><Heading1 className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Heading 2" active={editor?.isActive('heading', { level: 2 })} onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}><Heading2 className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Heading 3" active={editor?.isActive('heading', { level: 3 })} onClick={() => editor?.chain().focus().toggleHeading({ level: 3 }).run()}><Heading3 className="h-4 w-4" /></ToolbarButton>
+            <span className="mx-1 h-5 w-px bg-[var(--studio-border)]" />
+            <ToolbarButton label="Bold" active={editor?.isActive('bold')} onClick={() => editor?.chain().focus().toggleBold().run()}><Bold className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Italic" active={editor?.isActive('italic')} onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Inline code" active={editor?.isActive('code')} onClick={() => editor?.chain().focus().toggleCode().run()}><Code className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Bullet list" active={editor?.isActive('bulletList')} onClick={() => editor?.chain().focus().toggleBulletList().run()}><List className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Ordered list" active={editor?.isActive('orderedList')} onClick={() => editor?.chain().focus().toggleOrderedList().run()}><ListOrdered className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Blockquote" active={editor?.isActive('blockquote')} onClick={() => editor?.chain().focus().toggleBlockquote().run()}><Quote className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Code block" active={editor?.isActive('codeBlock')} onClick={() => editor?.chain().focus().toggleCodeBlock().run()}><Code className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Insert table" onClick={() => editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}><Table2 className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Highlight" active={editor?.isActive('highlight')} onClick={() => editor?.chain().focus().toggleHighlight().run()}><Highlighter className="h-4 w-4" /></ToolbarButton>
+            <span className="mx-1 h-5 w-px bg-[var(--studio-border)]" />
+            <ToolbarButton label="Undo" onClick={() => editor?.chain().focus().undo().run()}><Undo2 className="h-4 w-4" /></ToolbarButton>
+            <ToolbarButton label="Redo" onClick={() => editor?.chain().focus().redo().run()}><Redo2 className="h-4 w-4" /></ToolbarButton>
+            <span className="mx-1 h-5 w-px bg-[var(--studio-border)]" />
+            <button type="button" className={buttonClass} disabled={!selectionText.trim()} onClick={() => { setSuggestedText(selectionText); setShowSuggestionForm(true); }}><Sparkles className="h-3.5 w-3.5" />Suggest edit</button>
+            <button type="button" className={buttonClass} onClick={() => setShowComment(true)}><MessageSquare className="h-3.5 w-3.5" />Comment on selection</button>
+            <span className="ml-auto whitespace-nowrap px-1 text-[11px] text-[var(--studio-ink-muted)]">{words} words · {characters} chars · {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : 'Saved'}</span>
+          </div>
+        ) : null}
         <div className="min-h-0 flex-1 overflow-auto bg-[var(--studio-bg)]">
           <article className="mx-auto my-5 min-h-[80%] w-full max-w-4xl rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] shadow-sm">
             <EditorContent editor={editor} />
@@ -516,22 +541,24 @@ function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onR
         </div>
       </main>
 
-      <aside className="flex w-80 shrink-0 flex-col border-l border-[var(--studio-border)] bg-[var(--studio-surface)]" aria-label="Suggestions and comments">
-        <section className="border-b border-[var(--studio-border)] p-3">
-          <div className="mb-2 flex items-center gap-2"><Sparkles className="h-4 w-4 text-[var(--studio-ink-muted)]" /><h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--studio-ink-muted)]">Suggested edits</h2><span className="ml-auto rounded-full bg-[var(--studio-surface-2)] px-2 py-0.5 text-[10px]">{(tab.suggestions ?? []).filter((suggestion) => suggestion.status === 'pending').length}</span></div>
-          {showSuggestionForm ? <div className="space-y-2"><div><p className="mb-1 text-[11px] text-[var(--studio-ink-muted)]">Original selection</p><p className="max-h-20 overflow-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-2 text-xs">{selectionText}</p></div><textarea autoFocus className={`${inputClass} h-24 resize-y text-xs`} value={suggestedText} onChange={(event) => setSuggestedText(event.target.value)} aria-label="Suggested replacement" /><div className="flex justify-end gap-2"><button type="button" className={buttonClass} onClick={() => setShowSuggestionForm(false)}>Cancel</button><button type="button" className={buttonClass + ' border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white'} disabled={!suggestedText.trim() || suggestedText === selectionText} onClick={() => void addSuggestion()}>Add suggestion</button></div></div> : <button type="button" className={buttonClass + ' w-full justify-center'} disabled={!selectionText.trim()} onClick={() => { setSuggestedText(selectionText); setShowSuggestionForm(true); }}><Plus className="h-3.5 w-3.5" />Suggest from selection</button>}
-          <div className="mt-3 space-y-2">
-            {(tab.suggestions ?? []).length === 0 && <p className="py-3 text-center text-[11px] text-[var(--studio-ink-muted)]">Select text to propose a revision.</p>}
-            {(tab.suggestions ?? []).map((suggestion) => <article key={suggestion.id} className="rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-2.5"><div className="mb-1.5 flex items-center gap-2"><span className="truncate text-[11px] font-medium">{suggestion.author}</span><span className={`ml-auto rounded-full px-1.5 py-0.5 text-[10px] ${suggestion.status === 'accepted' ? 'bg-emerald-500/15 text-emerald-400' : suggestion.status === 'rejected' ? 'bg-red-500/15 text-red-400' : 'bg-amber-500/15 text-amber-400'}`}>{suggestion.status}</span></div><p className="whitespace-pre-wrap text-[11px] text-[var(--studio-ink-muted)] line-through">{suggestion.originalText}</p><p className="mt-1 whitespace-pre-wrap text-xs">{suggestion.suggestedText}</p>{suggestion.status === 'pending' && <div className="mt-2 flex gap-2"><button type="button" className={buttonClass + ' flex-1 justify-center'} onClick={() => void acceptSuggestion(suggestion)}><Check className="h-3.5 w-3.5" />Accept</button><button type="button" className={buttonClass + ' flex-1 justify-center'} onClick={() => void onResolveSuggestion(suggestion.id, 'rejected')}><X className="h-3.5 w-3.5" />Reject</button></div>}</article>)}
-          </div>
-        </section>
-        <section className="min-h-0 flex-1 overflow-auto p-3">
-          <div className="mb-2 flex items-center gap-2"><MessageSquare className="h-4 w-4 text-[var(--studio-ink-muted)]" /><h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--studio-ink-muted)]">Tab comments</h2><span className="ml-auto rounded-full bg-[var(--studio-surface-2)] px-2 py-0.5 text-[10px]">{comments.length}</span></div>
-          {comments.length === 0 ? <p className="py-4 text-center text-[11px] text-[var(--studio-ink-muted)]">No comments on this tab.</p> : <div className="space-y-2">{comments.map((comment) => <button type="button" key={comment.id} className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-2.5 text-left hover:bg-[var(--studio-surface-2)]" onClick={() => onSelectComment?.(comment.id)}><div className="flex items-center gap-2 text-[11px]"><span className="font-medium">{comment.author}</span><span className="ml-auto text-[var(--studio-ink-muted)]">{comment.status}</span></div>{comment.anchor?.summary && <p className="mt-1 truncate text-[11px] italic text-[var(--studio-ink-muted)]">“{comment.anchor.summary}”</p>}<p className="mt-1 whitespace-pre-wrap text-xs">{comment.body}</p></button>)}</div>}
-        </section>
-      </aside>
+      {!readOnly ? (
+        <aside className="flex w-80 shrink-0 flex-col border-l border-[var(--studio-border)] bg-[var(--studio-surface)]" aria-label="Suggestions and comments">
+          <section className="border-b border-[var(--studio-border)] p-3">
+            <div className="mb-2 flex items-center gap-2"><Sparkles className="h-4 w-4 text-[var(--studio-ink-muted)]" /><h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--studio-ink-muted)]">Suggested edits</h2><span className="ml-auto rounded-full bg-[var(--studio-surface-2)] px-2 py-0.5 text-[10px]">{(tab.suggestions ?? []).filter((suggestion) => suggestion.status === 'pending').length}</span></div>
+            {showSuggestionForm ? <div className="space-y-2"><div><p className="mb-1 text-[11px] text-[var(--studio-ink-muted)]">Original selection</p><p className="max-h-20 overflow-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-2 text-xs">{selectionText}</p></div><textarea autoFocus className={`${inputClass} h-24 resize-y text-xs`} value={suggestedText} onChange={(event) => setSuggestedText(event.target.value)} aria-label="Suggested replacement" /><div className="flex justify-end gap-2"><button type="button" className={buttonClass} onClick={() => setShowSuggestionForm(false)}>Cancel</button><button type="button" className={buttonClass + ' border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white'} disabled={!suggestedText.trim() || suggestedText === selectionText} onClick={() => void addSuggestion()}>Add suggestion</button></div></div> : <button type="button" className={buttonClass + ' w-full justify-center'} disabled={!selectionText.trim()} onClick={() => { setSuggestedText(selectionText); setShowSuggestionForm(true); }}><Plus className="h-3.5 w-3.5" />Suggest from selection</button>}
+            <div className="mt-3 space-y-2">
+              {(tab.suggestions ?? []).length === 0 && <p className="py-3 text-center text-[11px] text-[var(--studio-ink-muted)]">Select text to propose a revision.</p>}
+              {(tab.suggestions ?? []).map((suggestion) => <article key={suggestion.id} className="rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-2.5"><div className="mb-1.5 flex items-center gap-2"><span className="truncate text-[11px] font-medium">{suggestion.author}</span><span className={`ml-auto rounded-full px-1.5 py-0.5 text-[10px] ${suggestion.status === 'accepted' ? 'bg-emerald-500/15 text-emerald-400' : suggestion.status === 'rejected' ? 'bg-red-500/15 text-red-400' : 'bg-amber-500/15 text-amber-400'}`}>{suggestion.status}</span></div><p className="whitespace-pre-wrap text-[11px] text-[var(--studio-ink-muted)] line-through">{suggestion.originalText}</p><p className="mt-1 whitespace-pre-wrap text-xs">{suggestion.suggestedText}</p>{suggestion.status === 'pending' && <div className="mt-2 flex gap-2"><button type="button" className={buttonClass + ' flex-1 justify-center'} onClick={() => void acceptSuggestion(suggestion)}><Check className="h-3.5 w-3.5" />Accept</button><button type="button" className={buttonClass + ' flex-1 justify-center'} onClick={() => void onResolveSuggestion(suggestion.id, 'rejected')}><X className="h-3.5 w-3.5" />Reject</button></div>}</article>)}
+            </div>
+          </section>
+          <section className="min-h-0 flex-1 overflow-auto p-3">
+            <div className="mb-2 flex items-center gap-2"><MessageSquare className="h-4 w-4 text-[var(--studio-ink-muted)]" /><h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--studio-ink-muted)]">Tab comments</h2><span className="ml-auto rounded-full bg-[var(--studio-surface-2)] px-2 py-0.5 text-[10px]">{comments.length}</span></div>
+            {comments.length === 0 ? <p className="py-4 text-center text-[11px] text-[var(--studio-ink-muted)]">No comments on this tab.</p> : <div className="space-y-2">{comments.map((comment) => <button type="button" key={comment.id} className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-2.5 text-left hover:bg-[var(--studio-surface-2)]" onClick={() => onSelectComment?.(comment.id)}><div className="flex items-center gap-2 text-[11px]"><span className="font-medium">{comment.author}</span><span className="ml-auto text-[var(--studio-ink-muted)]">{comment.status}</span></div>{comment.anchor?.summary && <p className="mt-1 truncate text-[11px] italic text-[var(--studio-ink-muted)]">“{comment.anchor.summary}”</p>}<p className="mt-1 whitespace-pre-wrap text-xs">{comment.body}</p></button>)}</div>}
+          </section>
+        </aside>
+      ) : null}
 
-      {showComment && <Modal title="Comment on selection" onClose={() => setShowComment(false)}><p className="mb-2 truncate rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-2 text-xs italic text-[var(--studio-ink-muted)]">{selectionText || 'Current cursor position'}</p><textarea autoFocus className={`${inputClass} h-28 resize-y`} value={commentBody} onChange={(event) => setCommentBody(event.target.value)} placeholder="Add your comment…" />{commentError && <p className="mt-2 text-xs text-red-400">{commentError}</p>}<div className="mt-3 flex justify-end gap-2"><button type="button" className={buttonClass} onClick={() => setShowComment(false)}>Cancel</button><button type="button" className={buttonClass + ' border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white'} disabled={!commentBody.trim()} onClick={() => void addComment()}>Add comment</button></div></Modal>}
+      {!readOnly && showComment && <Modal title="Comment on selection" onClose={() => setShowComment(false)}><p className="mb-2 truncate rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-2 text-xs italic text-[var(--studio-ink-muted)]">{selectionText || 'Current cursor position'}</p><textarea autoFocus className={`${inputClass} h-28 resize-y`} value={commentBody} onChange={(event) => setCommentBody(event.target.value)} placeholder="Add your comment…" />{commentError && <p className="mt-2 text-xs text-red-400">{commentError}</p>}<div className="mt-3 flex justify-end gap-2"><button type="button" className={buttonClass} onClick={() => setShowComment(false)}>Cancel</button><button type="button" className={buttonClass + ' border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white'} disabled={!commentBody.trim()} onClick={() => void addComment()}>Add comment</button></div></Modal>}
     </div>
   );
 }

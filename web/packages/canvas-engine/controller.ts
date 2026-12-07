@@ -54,6 +54,7 @@ interface CanvasControllerOptions extends CanvasControllerCallbacks {
   camera?: CameraState;
   gridSize?: number;
   snapThreshold?: number;
+  readOnly?: boolean;
 }
 
 interface SpatialSceneEntry {
@@ -258,6 +259,7 @@ export class CanvasController {
   private readonly snapThreshold: number;
   private scene: CanvasScene;
   private tool: CanvasTool;
+  private readOnly: boolean;
   private camera: CameraState;
   private selection = new Set<string>();
 
@@ -291,6 +293,7 @@ export class CanvasController {
     this.callbacks = options;
     this.scene = cloneScene(options.scene ?? emptyScene());
     this.tool = options.tool ?? 'select';
+    this.readOnly = Boolean(options.readOnly);
     this.camera = {
       x: Number.isFinite(options.camera?.x) ? options.camera!.x : 0,
       y: Number.isFinite(options.camera?.y) ? options.camera!.y : 0,
@@ -414,7 +417,7 @@ export class CanvasController {
       this.updateCursor();
       event.preventDefault();
     }
-    if ((event.key === 'Delete' || event.key === 'Backspace') && !this.isEditableTarget(event.target)) {
+    if (!this.readOnly && (event.key === 'Delete' || event.key === 'Backspace') && !this.isEditableTarget(event.target)) {
       this.deleteSelection();
       event.preventDefault();
     }
@@ -496,7 +499,8 @@ export class CanvasController {
     const world = this.screenToWorld(screen);
     this.capturePointer(event.pointerId);
 
-    if (event.button === 1 || this.tool === 'pan' || this.spacePressed) {
+    if (event.button === 1 || this.readOnly || this.tool === 'pan' || this.spacePressed) {
+      if (this.readOnly && event.button !== 0 && event.button !== 1) return;
       event.preventDefault();
       this.gesture = {
         type: 'pan',
@@ -779,6 +783,10 @@ export class CanvasController {
   };
 
   private updateHoverCursor(world: Point): void {
+    if (this.readOnly) {
+      this.host.style.cursor = 'grab';
+      return;
+    }
     if (this.tool !== 'select' || this.spacePressed) return;
     const selected = this.selectedNodes();
     const bounds = selected.length === 1 ? getNodeBounds(selected[0]) : null;
@@ -793,7 +801,7 @@ export class CanvasController {
 
   private updateCursor(): void {
     if (this.gesture?.type === 'pan') this.host.style.cursor = 'grabbing';
-    else if (this.tool === 'pan' || this.spacePressed) this.host.style.cursor = 'grab';
+    else if (this.readOnly || this.tool === 'pan' || this.spacePressed) this.host.style.cursor = 'grab';
     else if (this.tool === 'select') this.host.style.cursor = 'default';
     else if (this.tool === 'text') this.host.style.cursor = 'text';
     else this.host.style.cursor = 'crosshair';
@@ -937,7 +945,7 @@ export class CanvasController {
   }
 
   private deleteSelection(): void {
-    if (this.selection.size === 0) return;
+    if (this.readOnly || this.selection.size === 0) return;
     const vectorIds = new Set<string>();
     const artboardIds = new Set<string>();
     for (const id of this.selection) {
@@ -1697,6 +1705,20 @@ export class CanvasController {
     this.updateCursor();
   }
 
+  setReadOnly(readOnly: boolean): void {
+    this.readOnly = readOnly;
+    if (readOnly) {
+      if (this.gesture && this.gesture.type !== 'pan') {
+        this.cancelGesture();
+      }
+      if (this.selection.size > 0) {
+        this.selection.clear();
+      }
+    }
+    this.updateCursor();
+    this.requestRender();
+  }
+
   setCamera(camera: CameraState): void {
     this.camera = {
       x: Number.isFinite(camera.x) ? camera.x : 0,
@@ -1720,6 +1742,7 @@ export class CanvasController {
   }
 
   setSelection(ids: readonly string[]): void {
+    if (this.readOnly) return;
     this.selection = new Set(ids.filter((id) => Boolean(this.findNode(id))));
     this.emitSelection();
     this.requestRender();
@@ -1749,6 +1772,27 @@ export class CanvasController {
       return;
     }
     this.focusRect(bounds, padding);
+  }
+
+  zoomToFitWidth(padding = 48): void {
+    const bounds = unionRects(this.allNodes().filter((node) => !node.hidden).map(getNodeBounds));
+    if (!bounds) {
+      this.setCamera({ x: 0, y: 0, zoom: 1 });
+      return;
+    }
+    const normalized = normalizeRect(bounds);
+    const width = Math.max(1, this.host.clientWidth);
+    const height = Math.max(1, this.host.clientHeight);
+    const zoom = clamp((width - padding * 2) / Math.max(1, normalized.width), MIN_ZOOM, MAX_ZOOM);
+    const scaledHeight = normalized.height * zoom;
+    const x = width / 2 - (normalized.x + normalized.width / 2) * zoom;
+    const y =
+      scaledHeight <= height - padding * 2
+        ? height / 2 - (normalized.y + normalized.height / 2) * zoom
+        : padding - normalized.y * zoom;
+    this.camera = { zoom, x, y };
+    this.cameraDirty = true;
+    this.requestRender();
   }
 
   focusRect(rect: Rect, padding = 80, targetZoom?: number): void {

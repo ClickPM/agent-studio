@@ -242,7 +242,7 @@ studio mcp [--server URL] [--token-file PATH] [--agent NAME] [--prefer-embedded]
 
 ## The `studio_*` MCP Workflow
 
-When an agent initializes an MCP session, Agent Studio sends authoritative workflow instructions in `initialize.result.instructions` along with typed schemas for all 17 `studio_*` tools — no local skill files are needed.
+When an agent initializes an MCP session, Agent Studio sends authoritative workflow instructions in `initialize.result.instructions` along with typed schemas for all 18 `studio_*` tools — no local skill files are needed.
 
 ### Standard Authoring Loop
 
@@ -275,6 +275,7 @@ When an agent initializes an MCP session, Agent Studio sends authoritative workf
 | `studio_comments` | Anchored review comments (`list`, `add`, `reply`, `resolve`, `pending`) |
 | `studio_project` | List, create, or update projects (including assigning or clearing a project's default `design_system_id`) |
 | `studio_design_system` | Check DS status (`status`), generate CSS/`DESIGN.md` (`generate`), install/sync DS (`install`), or extract tokens from a URL (`taste`) |
+| `studio_share` | Create, list, or revoke read-only share links (`create`, `list`, `revoke`) for an artifact's HEAD version |
 
 ---
 
@@ -326,6 +327,9 @@ studio open <id> [--prefer-embedded] [--json]
 studio check <id> [--version N] [--json]
 studio history <id> [--limit N] [--before N] [--from A --to B] [--json]
 studio rollback <id> <version> [--base-version N] [--message MSG] [--json]
+studio share create <id> [--expires-in-hours N] [--label TEXT] [--json]
+studio share list <id> [--json]
+studio share revoke <id> <shareId> [--json]
 
 # Design Systems, Visuals & Exports
 studio ds generate <ds-id> [--json]
@@ -353,6 +357,16 @@ studio version
 - **Live Canvas (`/a/{id}`)**: Inspect and edit all 9 artifact types. The top bar displays the project breadcrumb, a version badge (`v{n} · token · agent · relative time`), and — when a Design System is installed — a DS status pill that flags outdated installs and lets you sync to the latest DS version in one click.
 - **Follow Agent Mode**: The top-bar Follow toggle (enabled by default and remembered in `localStorage`) keeps your active tab tracking the newest agent write across projects. When a new version lands on the current artifact, only the sandboxed preview iframe URL updates — no full page reload. Toggle Follow off whenever you want to stay pinned to a specific artifact.
 - **Version History, Diff & Rollback (`?panel=history`)**: Open the history drawer to see every version with its kind, message, token, agent label, and added/modified/deleted counts (consecutive writes from the same author within 5 minutes collapse into expandable groups). Click any version to preview it read-only (`?v=N`), check two versions to inspect side-by-side or unified text diffs (`?panel=history&from=A&to=B`), or restore an older version with in-page confirmation.
+
+---
+
+## Sharing
+
+Authenticated users (`admin` or `agent` role) can create read-only share links for any artifact from the workbench **Share** button, the CLI (`studio share create <id> [--expires-in-hours N] [--label s]`), the REST API (`POST /api/artifacts/{id}/shares`), or the `studio_share` MCP tool.
+
+- **Public read-only access**: Anyone with the `<public-origin>/s/<token>` URL can view the artifact without logging in (no account, token, or cookies required). Whiteboards support pan, zoom, and fit without editing; docs stay readable with switchable tabs; HTML-entry types (`page`, `design`, `slides`, `motion`, `design-system`) render inside the sandboxed content origin.
+- **HEAD only**: Share links always reflect the artifact's latest (HEAD) version and poll for updates automatically — historical versions, comments, project metadata, and tokens are never exposed.
+- **Revocation & expiry**: Tokens are 32 random bytes stored only as SHA-256 hashes and shown once at creation. Optional expiry (1–8760 hours) or revoking a link (`studio share revoke <id> <shareId>`, `DELETE /api/artifacts/{id}/shares/{shareId}`, `studio_share(action="revoke")`, or the Share modal) immediately disables access. Soft-deleting an artifact also disables its share links.
 
 ---
 

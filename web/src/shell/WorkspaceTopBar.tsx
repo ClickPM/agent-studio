@@ -6,6 +6,7 @@ import {
   History,
   MessageSquare,
   RefreshCw,
+  Share2,
 } from 'lucide-react';
 import { isUnauthorizedError } from '../api/client';
 import { useStudioStore } from '../store/studioStore';
@@ -24,6 +25,7 @@ export function formatVersionBadgeText(versionNumber: number, meta: VersionMetaR
 export function WorkspaceTopBar({
   onOpenProject,
   onToggleHistory,
+  onOpenShare,
   historyOpen,
   displayedVersionNumber,
   displayedVersionMeta,
@@ -32,6 +34,7 @@ export function WorkspaceTopBar({
 }: {
   onOpenProject: (slug: string) => void;
   onToggleHistory: () => void;
+  onOpenShare?: () => void;
   historyOpen: boolean;
   displayedVersionNumber: number;
   displayedVersionMeta: VersionMetaRecord | null;
@@ -198,6 +201,12 @@ export function WorkspaceTopBar({
         <Button variant="secondary" size="sm" onClick={() => store.setDrawer('export', true)}>
           <Download size={15} aria-hidden="true" /> Export
         </Button>
+        {onOpenShare ? (
+          <Button data-testid="share-button" variant="secondary" size="sm" onClick={onOpenShare}>
+            <Share2 size={15} aria-hidden="true" />
+            <span>Share</span>
+          </Button>
+        ) : null}
         <GlobalStatusControls onLogout={onLogout} />
       </div>
     </header>

@@ -55,28 +55,29 @@ function ContrastBadge({ result, large }: { result: ContrastResult | null; large
   );
 }
 
-function ColorTokenField({ name, value, onSave }: { name: string; value: string; onSave: (value: string) => void }) {
+function ColorTokenField({ name, value, readOnly, onSave }: { name: string; value: string; readOnly?: boolean; onSave: (value: string) => void }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   const valid = Boolean(parseColor(draft));
   const commit = () => {
+    if (readOnly) return;
     if (valid && draft.trim() !== value) onSave(draft.trim());
     else setDraft(value);
   };
   return (
     <label className="color-token">
       <span className="color-token-swatch" style={{ background: value }}>
-        {parseColor(draft) ? <input type="color" value={/^#[0-9a-f]{6}$/i.test(draft) ? draft : '#000000'} onChange={(event) => setDraft(event.target.value)} onBlur={commit} aria-label={`${name} color picker`} /> : null}
+        {!readOnly && parseColor(draft) ? <input type="color" value={/^#[0-9a-f]{6}$/i.test(draft) ? draft : '#000000'} onChange={(event) => setDraft(event.target.value)} onBlur={commit} aria-label={`${name} color picker`} /> : null}
       </span>
       <span className="color-token-copy">
         <strong>{name}</strong>
-        <input value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} aria-label={`${name} hex value`} spellCheck={false} />
+        <input value={draft} readOnly={readOnly} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} aria-label={`${name} hex value`} spellCheck={false} />
       </span>
     </label>
   );
 }
 
-export function DesignSystemEditor({ artifact, api, revision }: EditorProps) {
+export function DesignSystemEditor({ artifact, api, revision, readOnly = false }: EditorProps) {
   const [tokens, setTokens] = useState<TokensDocument>({ themes: {} });
   const [theme, setTheme] = useState<string>('light');
   const [css, setCss] = useState('');
@@ -151,6 +152,7 @@ export function DesignSystemEditor({ artifact, api, revision }: EditorProps) {
   };
 
   const updateColor = (name: string, value: string) => {
+    if (readOnly) return;
     const next: TokensDocument = {
       ...tokens,
       themes: {
@@ -212,7 +214,9 @@ export function DesignSystemEditor({ artifact, api, revision }: EditorProps) {
           <div className="segmented-control" aria-label="Token theme">
             {themeNames.map((name) => <button key={name} type="button" className={cx(theme === name && 'is-active')} onClick={() => setTheme(name)}>{name}</button>)}
           </div>
-          <Button variant="secondary" onClick={() => void generate()} disabled={saving}>{saving ? <Spinner label="Generating" /> : <RefreshCw size={15} aria-hidden="true" />} Generate</Button>
+          {!readOnly ? (
+            <Button variant="secondary" onClick={() => void generate()} disabled={saving}>{saving ? <Spinner label="Generating" /> : <RefreshCw size={15} aria-hidden="true" />} Generate</Button>
+          ) : null}
         </div>
       </header>
 
@@ -225,7 +229,7 @@ export function DesignSystemEditor({ artifact, api, revision }: EditorProps) {
           <header><div><Palette size={17} aria-hidden="true" /><h2>Color palette</h2></div><Badge>{theme}</Badge></header>
           <p className="panel-description">Edit a hex value and blur to save tokens and regenerate derived files.</p>
           <div className="color-token-grid">
-            {Object.entries(colors).map(([name, value]) => <ColorTokenField key={name} name={name} value={String(value)} onSave={(next) => updateColor(name, next)} />)}
+            {Object.entries(colors).map(([name, value]) => <ColorTokenField key={name} name={name} value={String(value)} readOnly={readOnly} onSave={(next) => updateColor(name, next)} />)}
           </div>
         </section>
 
@@ -292,27 +296,31 @@ export function DesignSystemEditor({ artifact, api, revision }: EditorProps) {
               <button type="button" className={cx(previewTab === 'design-md' && 'is-active')} onClick={() => setPreviewTab('design-md')}>DESIGN.md</button>
               <button type="button" className={cx(previewTab === 'tokens-css' && 'is-active')} onClick={() => setPreviewTab('tokens-css')}>tokens.css</button>
             </div>
-            <IconButton label="Download generated CSS" onClick={() => {
-              const blob = new Blob([css], { type: 'text/css' });
-              const href = URL.createObjectURL(blob);
-              const anchor = document.createElement('a');
-              anchor.href = href;
-              anchor.download = 'tokens.css';
-              anchor.click();
-              URL.revokeObjectURL(href);
-            }} disabled={!css}><Download size={15} aria-hidden="true" /></IconButton>
+            {!readOnly ? (
+              <IconButton label="Download generated CSS" onClick={() => {
+                const blob = new Blob([css], { type: 'text/css' });
+                const href = URL.createObjectURL(blob);
+                const anchor = document.createElement('a');
+                anchor.href = href;
+                anchor.download = 'tokens.css';
+                anchor.click();
+                URL.revokeObjectURL(href);
+              }} disabled={!css}><Download size={15} aria-hidden="true" /></IconButton>
+            ) : null}
           </header>
           <pre className="generated-preview">{previewTab === 'design-md' ? designMd || 'Generate the Design System to create DESIGN.md.' : css || 'Generate the Design System to create tokens.css.'}</pre>
         </section>
 
-        <section className="ds-panel ds-taste">
-          <header><div><Link2 size={17} aria-hidden="true" /><h2>Extract taste</h2></div></header>
-          <p className="panel-description">Measure a public page's palette, typography, spacing, radii, and shadows, then normalize them into tokens.</p>
-          <form onSubmit={(event) => void extractTaste(event)} className="taste-form">
-            <Field label="URL"><input type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com" required /></Field>
-            <Button variant="primary" type="submit" disabled={saving || !url.trim()}>{saving ? <Spinner label="Extracting taste" /> : <Link2 size={15} aria-hidden="true" />} Extract & apply</Button>
-          </form>
-        </section>
+        {!readOnly ? (
+          <section className="ds-panel ds-taste">
+            <header><div><Link2 size={17} aria-hidden="true" /><h2>Extract taste</h2></div></header>
+            <p className="panel-description">Measure a public page's palette, typography, spacing, radii, and shadows, then normalize them into tokens.</p>
+            <form onSubmit={(event) => void extractTaste(event)} className="taste-form">
+              <Field label="URL"><input type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com" required /></Field>
+              <Button variant="primary" type="submit" disabled={saving || !url.trim()}>{saving ? <Spinner label="Extracting taste" /> : <Link2 size={15} aria-hidden="true" />} Extract & apply</Button>
+            </form>
+          </section>
+        ) : null}
       </div>
     </div>
   );

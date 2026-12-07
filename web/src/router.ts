@@ -2,6 +2,7 @@ export type AppRoute =
   | { kind: 'login'; next: string }
   | { kind: 'home' }
   | { kind: 'project'; slug: string }
+  | { kind: 'shared'; token: string }
   | {
       kind: 'artifact';
       id: string;
@@ -48,6 +49,16 @@ export function parseRoute(pathname: string, search = ''): AppRoute {
     try {
       const slug = decodeURIComponent(projectMatch[1]);
       if (slug) return { kind: 'project', slug };
+    } catch {
+      return { kind: 'home' };
+    }
+  }
+
+  const sharedMatch = pathname.match(/^\/s\/([^/]+)\/?$/);
+  if (sharedMatch) {
+    try {
+      const token = decodeURIComponent(sharedMatch[1]);
+      if (token) return { kind: 'shared', token };
     } catch {
       return { kind: 'home' };
     }

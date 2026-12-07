@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Redo2, Trash2, Undo2 } from 'lucide-react';
+import { Download, Maximize, Redo2, Trash2, Undo2 } from 'lucide-react';
 import { CanvasViewport, type CanvasCommitPatch, type CanvasScene, type CanvasTool, type CanvasViewportHandle, type VectorNode } from '../../../packages/canvas-engine';
 import { useStudioStore } from '../../store/studioStore';
 import type { EditorProps } from '../types';
@@ -182,12 +182,13 @@ function fromVector(vector: VectorNode, index: number): BoardItem {
   return item;
 }
 
-export function WhiteboardEditor({ artifact, comments, revision, api }: EditorProps) {
+export function WhiteboardEditor({ artifact, comments, revision, api, readOnly = false, fitWidthOnLoad = false }: EditorProps) {
   const store = useStudioStore();
   const viewportRef = useRef<CanvasViewportHandle>(null);
   const documentRef = useRef<BoardDocument>({ items: [] });
   const sceneRef = useRef<CanvasScene>({ pages: [{ id: 'board', name: 'Board' }], activePageId: 'board', artboards: [], vectors: [], comments: [] });
   const historyRef = useRef<{ past: VectorNode[][]; future: VectorNode[][] }>({ past: [], future: [] });
+  const didInitialFitRef = useRef<string | null>(null);
   const [scene, setScene] = useState(sceneRef.current);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [stickyColor, setStickyColor] = useState(STICKY_COLORS[0]);
@@ -243,14 +244,25 @@ export function WhiteboardEditor({ artifact, comments, revision, api }: EditorPr
 
   useEffect(() => { void load(); }, [load, artifact.id, revision]);
   useEffect(() => { sceneRef.current = scene; }, [scene]);
+  useEffect(() => {
+    if (!fitWidthOnLoad || loading || scene.vectors.length === 0) return;
+    if (didInitialFitRef.current === artifact.id) return;
+    didInitialFitRef.current = artifact.id;
+    const handle = requestAnimationFrame(() => {
+      viewportRef.current?.zoomToFitWidth(48);
+    });
+    return () => cancelAnimationFrame(handle);
+  }, [fitWidthOnLoad, loading, scene.vectors.length, artifact.id]);
 
   const persist = async (vectors: VectorNode[]) => {
+    if (readOnly) return;
     const nextDocument = { ...documentRef.current, items: vectors.map(fromVector) };
     documentRef.current = nextDocument;
     await api.setData(ITEMS_PATH, nextDocument);
   };
 
   const applyVectors = async (nextVectors: VectorNode[], recordHistory = true) => {
+    if (readOnly) return;
     if (recordHistory) {
       historyRef.current.past.push(sceneRef.current.vectors.map((vector) => structuredClone(vector)));
       if (historyRef.current.past.length > 100) historyRef.current.past.shift();
@@ -268,6 +280,7 @@ export function WhiteboardEditor({ artifact, comments, revision, api }: EditorPr
   };
 
   const commit = async (patch: CanvasCommitPatch) => {
+    if (readOnly) return;
     if (patch.comments?.length) {
       for (const pin of patch.comments) {
         const body = window.prompt('Comment', 'New note')?.trim() || 'New note';
@@ -292,6 +305,7 @@ export function WhiteboardEditor({ artifact, comments, revision, api }: EditorPr
   };
 
   const undo = async () => {
+    if (readOnly) return;
     const previous = historyRef.current.past.pop();
     if (!previous) return;
     historyRef.current.future.push(sceneRef.current.vectors.map((vector) => structuredClone(vector)));
@@ -299,6 +313,7 @@ export function WhiteboardEditor({ artifact, comments, revision, api }: EditorPr
   };
 
   const redo = async () => {
+    if (readOnly) return;
     const next = historyRef.current.future.pop();
     if (!next) return;
     historyRef.current.past.push(sceneRef.current.vectors.map((vector) => structuredClone(vector)));
@@ -306,7 +321,7 @@ export function WhiteboardEditor({ artifact, comments, revision, api }: EditorPr
   };
 
   const deleteSelected = async () => {
-    if (!selectedIds.length) return;
+    if (readOnly || !selectedIds.length) return;
     const vectors = sceneRef.current.vectors.filter((vector) => !selectedIds.includes(vector.id));
     setSelectedIds([]);
     viewportRef.current?.setSelection([]);
@@ -317,39 +332,50 @@ export function WhiteboardEditor({ artifact, comments, revision, api }: EditorPr
     <div className="editor-layout whiteboard-editor">
       <div className="editor-canvas-region">
         <div className="whiteboard-label"><span className="status-dot" /><strong>{boardName}</strong><span>{scene.vectors.length} objects</span></div>
-        <CanvasToolbar
-          tool={tool}
-          onToolChange={setTool}
-          onZoomToFit={() => viewportRef.current?.zoomToFit(64)}
-          stickyColor={stickyColor}
-          onStickyColorChange={setStickyColor}
-          actions={(
-            <>
-              <IconButton label="Undo" onClick={() => void undo()} disabled={!historyRef.current.past.length}><Undo2 size={17} aria-hidden="true" /></IconButton>
-              <IconButton label="Redo" onClick={() => void redo()} disabled={!historyRef.current.future.length}><Redo2 size={17} aria-hidden="true" /></IconButton>
-              <IconButton label="Delete selected" onClick={() => void deleteSelected()} disabled={!selectedIds.length}><Trash2 size={16} aria-hidden="true" /></IconButton>
-              <IconButton label="Export SVG" onClick={() => void api.exportArtifact('svg').then((result) => { if (result.downloadUrl) window.location.href = result.downloadUrl; }).catch((cause: unknown) => setError(String(cause)))}><Download size={16} aria-hidden="true" /></IconButton>
-            </>
-          )}
-        />
+        {readOnly ? (
+          <div className="canvas-toolbar canvas-toolbar-readonly" role="toolbar" aria-label="View controls">
+            <div className="canvas-toolbar-group">
+              <IconButton label="Zoom to fit" onClick={() => viewportRef.current?.zoomToFit(64)}><Maximize size={17} aria-hidden="true" /></IconButton>
+            </div>
+          </div>
+        ) : (
+          <CanvasToolbar
+            tool={tool}
+            onToolChange={setTool}
+            onZoomToFit={() => viewportRef.current?.zoomToFit(64)}
+            stickyColor={stickyColor}
+            onStickyColorChange={setStickyColor}
+            actions={(
+              <>
+                <IconButton label="Undo" onClick={() => void undo()} disabled={!historyRef.current.past.length}><Undo2 size={17} aria-hidden="true" /></IconButton>
+                <IconButton label="Redo" onClick={() => void redo()} disabled={!historyRef.current.future.length}><Redo2 size={17} aria-hidden="true" /></IconButton>
+                <IconButton label="Delete selected" onClick={() => void deleteSelected()} disabled={!selectedIds.length}><Trash2 size={16} aria-hidden="true" /></IconButton>
+                <IconButton label="Export SVG" onClick={() => void api.exportArtifact('svg').then((result) => { if (result.downloadUrl) window.location.href = result.downloadUrl; }).catch((cause: unknown) => setError(String(cause)))}><Download size={16} aria-hidden="true" /></IconButton>
+              </>
+            )}
+          />
+        )}
         <span className="history-counter" aria-hidden="true">{historyVersion}</span>
         {loading ? <div className="canvas-loading"><Spinner label="Loading whiteboard" /></div> : null}
         {error ? <div className="canvas-error" role="alert">{error}</div> : null}
         <CanvasViewport
           ref={viewportRef}
           scene={visibleScene}
-          tool={tool}
+          tool={readOnly ? 'pan' : tool}
+          readOnly={readOnly}
           gridSize={24}
-          onSelectionChange={setSelectedIds}
-          onCommit={(patch) => { void commit(patch); }}
-          onCommentClick={() => { store.setDrawer('comments', true); }}
+          onSelectionChange={readOnly ? undefined : setSelectedIds}
+          onCommit={readOnly ? undefined : (patch) => { void commit(patch); }}
+          onCommentClick={readOnly ? undefined : () => { store.setDrawer('comments', true); }}
         />
-        <div className="canvas-hint">Every gesture is committed to <code>db/board/items.json</code> · Delete removes selection</div>
+        {!readOnly ? <div className="canvas-hint">Every gesture is committed to <code>db/board/items.json</code> · Delete removes selection</div> : null}
       </div>
-      <aside className="whiteboard-export-rail">
-        <Button variant="secondary" size="sm" onClick={() => void api.exportArtifact('png').then((result) => { if (result.downloadUrl) window.location.href = result.downloadUrl; }).catch((cause: unknown) => setError(String(cause)))}>PNG</Button>
-        <Button variant="ghost" size="sm" className={cx(tool === 'select' && 'is-active')} onClick={() => setTool('select')}>Select</Button>
-      </aside>
+      {!readOnly ? (
+        <aside className="whiteboard-export-rail">
+          <Button variant="secondary" size="sm" onClick={() => void api.exportArtifact('png').then((result) => { if (result.downloadUrl) window.location.href = result.downloadUrl; }).catch((cause: unknown) => setError(String(cause)))}>PNG</Button>
+          <Button variant="ghost" size="sm" className={cx(tool === 'select' && 'is-active')} onClick={() => setTool('select')}>Select</Button>
+        </aside>
+      ) : null}
     </div>
   );
 }

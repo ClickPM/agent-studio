@@ -253,3 +253,82 @@ describe('vector geometry', () => {
     expect(bounds).toEqual({ x: 5, y: 15, width: 30, height: 30 });
   });
 });
+
+describe('CanvasController readOnly mode', () => {
+  it('pans on drag, emits no commit, and ignores delete shortcuts in readOnly mode', async () => {
+    const host = document.createElement('div');
+    Object.defineProperty(host, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(host, 'clientHeight', { value: 600, configurable: true });
+    host.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      width: 800,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(host);
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const onCommit = vi.fn();
+    const onSelectionChange = vi.fn();
+
+    const controller = new CanvasController(host, {
+      readOnly: true,
+      tool: 'select',
+      scene: {
+        pages: [{ id: 'board', name: 'Board' }],
+        activePageId: 'board',
+        artboards: [],
+        vectors: [
+          { id: 'box-1', kind: 'rect', x: 50, y: 50, width: 120, height: 80, fill: '#dbeafe' },
+        ],
+        comments: [],
+      },
+      onCommit,
+      onSelectionChange,
+    });
+
+    const firePointer = (type: string, x: number, y: number) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: x,
+        clientY: y,
+      });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      host.dispatchEvent(event);
+    };
+
+    try {
+      await controller.init();
+      const beforeCamera = controller.getCamera();
+
+      // Drag directly over the rectangle node: should pan camera, never drag/select/commit.
+      firePointer('pointerdown', 80, 80);
+      firePointer('pointermove', 140, 120);
+      firePointer('pointerup', 140, 120);
+
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(onSelectionChange).not.toHaveBeenCalled();
+      expect(controller.getSelection()).toEqual([]);
+      expect(controller.getCamera().x).toBe(beforeCamera.x + 60);
+      expect(controller.getCamera().y).toBe(beforeCamera.y + 40);
+      expect(controller.getScene().vectors[0].x).toBe(50);
+      expect(controller.getScene().vectors[0].y).toBe(50);
+
+      // Delete/Backspace must not mutate or emit commits.
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(controller.getScene().vectors).toHaveLength(1);
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+});

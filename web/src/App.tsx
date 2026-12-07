@@ -31,6 +31,8 @@ import { HistoryDrawer } from './shell/HistoryDrawer';
 import { CommentsDrawer } from './shell/CommentsDrawer';
 import { ConformanceDrawer } from './shell/ConformanceDrawer';
 import { ExportModal } from './shell/ExportModal';
+import { ShareModal } from './shell/ShareModal';
+import { SharedView } from './shell/SharedView';
 import { Button, Spinner } from './shell/ui';
 import {
   buildArtifactUrl,
@@ -47,9 +49,37 @@ function readCurrentRoute(): AppRoute {
 }
 
 export default function App() {
-  const store = useStudioStore();
   const [route, setRoute] = useState<AppRoute>(readCurrentRoute);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readCurrentRoute();
+      setRoute(next);
+      if (next.kind !== 'shared') {
+        useStudioStore.getState().setCurrentPath(window.location.pathname + window.location.search);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  if (route.kind === 'shared') {
+    return <SharedView token={route.token} />;
+  }
+
+  return <WorkbenchApp route={route} setRoute={setRoute} />;
+}
+
+function WorkbenchApp({
+  route,
+  setRoute,
+}: {
+  route: Exclude<AppRoute, { kind: 'shared' }>;
+  setRoute: (route: AppRoute) => void;
+}) {
+  const store = useStudioStore();
   const [exportFormat, setExportFormat] = useState<string | undefined>();
+  const [shareOpen, setShareOpen] = useState(false);
   const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
 
   // Read-only canvas preview (?v=N without ?panel=history)
@@ -66,9 +96,12 @@ export default function App() {
         window.history.pushState({}, '', path);
       }
     }
-    setRoute(readCurrentRoute());
-    useStudioStore.getState().setCurrentPath(path);
-  }, []);
+    const next = readCurrentRoute();
+    setRoute(next);
+    if (next.kind !== 'shared') {
+      useStudioStore.getState().setCurrentPath(path);
+    }
+  }, [setRoute]);
 
   const redirectToLogin = useCallback(() => {
     const current = window.location.pathname + window.location.search;
@@ -77,16 +110,7 @@ export default function App() {
       return;
     }
     navigate(buildLoginUrl(current), true);
-  }, [navigate]);
-
-  useEffect(() => {
-    const onPopState = () => {
-      setRoute(readCurrentRoute());
-      useStudioStore.getState().setCurrentPath(window.location.pathname + window.location.search);
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [navigate, setRoute]);
 
   useEffect(() => {
     setSocketNavigateHandler((path) => {
@@ -386,6 +410,7 @@ export default function App() {
               : buildArtifactUrl(route.id, { panel: 'history' }),
           )
         }
+        onOpenShare={() => setShareOpen(true)}
         historyOpen={historyOpen}
         displayedVersionNumber={displayedVersionNumber}
         displayedVersionMeta={displayedVersionMeta}
@@ -471,6 +496,12 @@ export default function App() {
           typeSpec={activeType}
           defaultFormat={exportFormat}
           onClose={() => store.setDrawer('export', false)}
+        />
+      ) : null}
+      {shareOpen && store.activeArtifact ? (
+        <ShareModal
+          artifact={store.activeArtifact}
+          onClose={() => setShareOpen(false)}
         />
       ) : null}
     </div>

@@ -182,6 +182,7 @@ export interface EditorProps {
   theme: 'dark' | 'light';
   api: EditorAPI;
   readOnly?: boolean;
+  fitWidthOnLoad?: boolean;
   onOpenExport: (defaultFormat?: string) => void;
   onRunCheck: () => Promise<void>;
   onSelectComment?: (commentId: string) => void;
