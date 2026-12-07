@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agent-studio/studio/internal/exporters"
 	"github.com/agent-studio/studio/internal/store"
@@ -23,15 +24,12 @@ func (s *Server) sharePullBaseURL(rawToken string) string {
 	return strings.TrimRight(s.URL(), "/") + "/api/share/" + rawToken + "/pull"
 }
 
-// sharePullExports lists the export formats of the artifact type in spec
-// order, excluding the zip pseudo-format (files are served as an archive).
+// sharePullExports lists the formats runArtifactExport can produce for the
+// artifact type, excluding zip (files are served as an archive).
 func (s *Server) sharePullExports(artifactType types.ArtifactTypeID) []string {
-	spec, ok := s.registry.Get(artifactType)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(spec.Exports))
-	for _, format := range spec.Exports {
+	formats := s.exportFormats(artifactType)
+	out := make([]string, 0, len(formats))
+	for _, format := range formats {
 		if format == "zip" {
 			continue
 		}
@@ -190,11 +188,19 @@ func (s *Server) getSharePullArchive(w http.ResponseWriter, r *http.Request) {
 	_ = zw.Close()
 }
 
+// sharePullExportWriteTimeout bounds how long one export download may take, so
+// a stalled receiver cannot hold its connection open indefinitely.
+const sharePullExportWriteTimeout = 5 * time.Minute
+
 func (s *Server) getSharePullExport(w http.ResponseWriter, r *http.Request) {
-	_, artifact, ok := s.resolvePublicShare(w, r, store.ShareKindAgent)
+	share, artifact, ok := s.resolvePublicShare(w, r, store.ShareKindAgent)
 	if !ok {
 		return
 	}
+	// The version is fixed when the request is authorized: the export, the
+	// browser target and X-Studio-Version all describe this one version, even
+	// if the owner publishes while the request waits for a render slot.
+	version := artifact.CurrentVersion
 	format := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "format")))
 	allowed := false
 	for _, candidate := range s.sharePullExports(artifact.Type) {
@@ -210,8 +216,22 @@ func (s *Server) getSharePullExport(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case s.shareExportSlots <- struct{}{}:
-		defer func() { <-s.shareExportSlots }()
 	case <-r.Context().Done():
+		return
+	}
+	// The slot only covers rendering; it is released before the download so
+	// a slow receiver cannot keep other shares from exporting.
+	slotHeld := true
+	releaseSlot := func() {
+		if slotHeld {
+			slotHeld = false
+			<-s.shareExportSlots
+		}
+	}
+	defer releaseSlot()
+
+	// The share may have been revoked or expired while the request waited.
+	if !s.sharePullStillValid(w, r, share.ID, artifact.ID) {
 		return
 	}
 
@@ -222,9 +242,14 @@ func (s *Server) getSharePullExport(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = os.RemoveAll(outputDir) }()
 
-	result, err := s.runArtifactExport(r.Context(), artifact, outputDir, exportOptions{Format: format})
+	result, err := s.runArtifactExport(r.Context(), artifact, outputDir, exportOptions{Format: format, Version: version})
+	releaseSlot()
 	if err != nil {
 		writeBrowserError(w, err)
+		return
+	}
+	// Do not hand out an export of a share revoked while it rendered.
+	if !s.sharePullStillValid(w, r, share.ID, artifact.ID) {
 		return
 	}
 
@@ -245,8 +270,24 @@ func (s *Server) getSharePullExport(w http.ResponseWriter, r *http.Request) {
 	}))
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Studio-Version", strconv.Itoa(artifact.CurrentVersion))
+	w.Header().Set("X-Studio-Version", strconv.Itoa(version))
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(sharePullExportWriteTimeout))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, exportFile)
+}
+
+// sharePullStillValid re-resolves the share token and confirms it still names
+// the same live share and artifact; otherwise it answers with the standard
+// invalid-share 404.
+func (s *Server) sharePullStillValid(w http.ResponseWriter, r *http.Request, shareID, artifactID string) bool {
+	share, artifact, ok := s.resolvePublicShare(w, r, store.ShareKindAgent)
+	if !ok {
+		return false
+	}
+	if share.ID != shareID || artifact.ID != artifactID {
+		writeInvalidShare(w, r)
+		return false
+	}
+	return true
 }

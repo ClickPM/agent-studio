@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -361,6 +362,43 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// exportBrowserPage writes page to a private temporary file and renders it
+// with the browser, for artifact types whose stored form is not a web page.
+func (m *Manager) exportBrowserPage(ctx context.Context, req ExportRequest, name string, page []byte, outputPath string) error {
+	dir, err := os.MkdirTemp("", "studio-render-*")
+	if err != nil {
+		return fmt.Errorf("export: create render directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	pagePath := filepath.Join(dir, name)
+	if err := os.WriteFile(pagePath, page, 0o600); err != nil {
+		return fmt.Errorf("export: write render page: %w", err)
+	}
+	req.TargetURL = fileURL(pagePath)
+	req.BrowserURL, req.URL = "", ""
+	return m.exportBrowser(ctx, req, outputPath)
+}
+
+// cspMeta is a <meta> Content-Security-Policy for a page exportBrowserPage
+// renders. Those pages load from a local file, so each must carry a policy
+// that keeps the page from loading anything else from the filesystem.
+func cspMeta(policy string) string {
+	return "<meta http-equiv=\"Content-Security-Policy\" content=\"" + escapeHTML(policy) + "\">"
+}
+
+// fileURL returns the file:// URL of path.
+func fileURL(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	slashed := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return (&url.URL{Scheme: "file", Path: slashed}).String()
 }
 
 func (m *Manager) exportBrowser(ctx context.Context, req ExportRequest, outputPath string) error {

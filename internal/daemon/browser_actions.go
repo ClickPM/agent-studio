@@ -245,18 +245,75 @@ type exportOptions struct {
 	FPS         int
 	DurationSec float64
 	SheetName   string
+	// Version pins the export to one immutable version: the files are
+	// materialized privately and the browser renders that same version. Zero
+	// exports HEAD from the shared work tree.
+	Version int
 }
 
-// runArtifactExport materializes the artifact's HEAD version, applies the
-// sheets/docs compatibility shims, and runs the export into outputDir.
+// exportFormats lists every format runArtifactExport can produce for an
+// artifact type. Both advertising formats and validating requests use it so
+// the two cannot disagree.
+func (s *Server) exportFormats(artifactType types.ArtifactTypeID) []string {
+	spec, ok := s.registry.Get(artifactType)
+	if !ok {
+		return nil
+	}
+	if !spec.Custom {
+		return append([]string(nil), spec.Exports...)
+	}
+	// Custom types have no exporter of their own; file-backed ones are pages
+	// with an index.html and go through the page exporter.
+	if spec.Storage != types.StorageFiles {
+		return nil
+	}
+	pageFormats := map[string]bool{"html": true, "png": true, "pdf": true, "zip": true}
+	out := make([]string, 0, len(spec.Exports))
+	for _, format := range spec.Exports {
+		if pageFormats[format] {
+			out = append(out, format)
+		}
+	}
+	return out
+}
+
+// exporterType is the exporter that handles artifactType: built-in types use
+// their own, file-backed custom types use the page exporter.
+func (s *Server) exporterType(artifactType types.ArtifactTypeID) types.ArtifactTypeID {
+	if spec, ok := s.registry.Get(artifactType); ok && spec.Custom && spec.Storage == types.StorageFiles {
+		return types.TypePage
+	}
+	return artifactType
+}
+
+// runArtifactExport materializes the artifact (HEAD, or opts.Version when
+// pinned), applies the sheets/docs compatibility shims, and runs the export
+// into outputDir.
 func (s *Server) runArtifactExport(ctx context.Context, artifact *types.Artifact, outputDir string, opts exportOptions) (*exporters.ExportResult, error) {
-	workDir, err := s.versioning.EnsureMaterialized(ctx, artifact.ID)
-	if err != nil {
-		return nil, err
+	version := artifact.CurrentVersion
+	var workDir string
+	if opts.Version > 0 {
+		version = opts.Version
+		pinnedDir, err := os.MkdirTemp("", "studio-export-version-*")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = os.RemoveAll(pinnedDir) }()
+		if err := s.versioning.MaterializeVersionToDir(ctx, artifact.ID, version, pinnedDir); err != nil {
+			return nil, err
+		}
+		workDir = pinnedDir
+	} else {
+		headDir, err := s.versioning.EnsureMaterialized(ctx, artifact.ID)
+		if err != nil {
+			return nil, err
+		}
+		workDir = headDir
 	}
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
 		return nil, err
 	}
+	var err error
 	exportRoot := workDir
 	if artifact.Type == types.TypeSheets && (opts.Format == "xlsx" || opts.Format == "csv") {
 		var cleanup func()
@@ -266,7 +323,7 @@ func (s *Server) runArtifactExport(ctx context.Context, artifact *types.Artifact
 		}
 		defer cleanup()
 	}
-	if artifact.Type == types.TypeDocs && (opts.Format == "md" || opts.Format == "html" || opts.Format == "docx") {
+	if artifact.Type == types.TypeDocs && (opts.Format == "md" || opts.Format == "html" || opts.Format == "docx" || opts.Format == "pdf") {
 		var cleanup func()
 		exportRoot, cleanup, err = compatibleDocsRoot(workDir)
 		if err != nil {
@@ -274,12 +331,12 @@ func (s *Server) runArtifactExport(ctx context.Context, artifact *types.Artifact
 		}
 		defer cleanup()
 	}
-	targetURL, err := s.internalContentURL(artifact.ID, artifact.CurrentVersion, defaultViewPath(artifact), opts.Theme)
+	targetURL, err := s.internalContentURL(artifact.ID, version, defaultViewPath(artifact), opts.Theme)
 	if err != nil {
 		return nil, err
 	}
 	return s.exporter.Export(ctx, exporters.ExportRequest{
-		ArtifactType: artifact.Type, Format: opts.Format, RootDir: exportRoot,
+		ArtifactType: s.exporterType(artifact.Type), Format: opts.Format, RootDir: exportRoot,
 		OutputDir: outputDir, OutputPath: opts.OutputPath, Title: artifact.Title,
 		TargetURL: targetURL,
 		Width:     opts.Width, Height: opts.Height, Theme: opts.Theme, Landscape: opts.Landscape,

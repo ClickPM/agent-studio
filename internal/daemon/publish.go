@@ -598,10 +598,10 @@ func (s *Server) diffArtifact(w http.ResponseWriter, r *http.Request) {
 // follows marker in the request URL. Encoded separators and NUL are rejected so
 // a colliding or traversing path cannot smuggle past manifest validation.
 func rawRelPathAfter(r *http.Request, marker string) (string, error) {
-	rawURLPath := r.URL.RawPath
-	if rawURLPath == "" {
-		rawURLPath = r.URL.Path
-	}
+	// EscapedPath is the escaped form whether or not Go kept RawPath, so the
+	// path below is unescaped exactly once (a file named "50%.png" arrives as
+	// "50%25.png" and must not be decoded twice).
+	rawURLPath := r.URL.EscapedPath()
 	idx := strings.Index(rawURLPath, marker)
 	if idx < 0 {
 		return "", errors.New("missing raw file path")

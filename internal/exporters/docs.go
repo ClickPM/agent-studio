@@ -52,7 +52,7 @@ type tiptapMark struct {
 
 func (m *Manager) exportDocs(ctx context.Context, req ExportRequest, outputPath string) error {
 	switch req.Format {
-	case "md", "html", "docx":
+	case "md", "html", "docx", "pdf":
 		tabs, title, err := loadDocTabs(req.RootDir)
 		if err != nil {
 			return err
@@ -65,9 +65,9 @@ func (m *Manager) exportDocs(ctx context.Context, req ExportRequest, outputPath 
 			return docsMarkdownToHTML(markdown, title, outputPath)
 		case "docx":
 			return buildDOCX(outputPath, markdown)
+		case "pdf":
+			return m.exportDocsPDF(ctx, req, markdown, title, outputPath)
 		}
-	case "pdf":
-		return m.exportBrowser(ctx, req, outputPath)
 	case "zip":
 		return zipDirectory(ctx, req.RootDir, outputPath)
 	default:
@@ -383,13 +383,46 @@ func escapeMarkdownLabel(value string) string {
 }
 
 func docsMarkdownToHTML(markdown, title, outputPath string) error {
+	page, err := renderDocsHTML(markdown, title, "")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(outputPath, page, 0o644)
+}
+
+// renderDocsHTML renders the document markdown as a standalone styled page;
+// headExtra is inserted first in <head>.
+func renderDocsHTML(markdown, title, headExtra string) ([]byte, error) {
 	var rendered bytes.Buffer
 	md := goldmark.New(goldmark.WithExtensions(extension.GFM), goldmark.WithRendererOptions(goldmarkhtml.WithUnsafe()))
 	if err := md.Convert([]byte(markdown), &rendered); err != nil {
-		return fmt.Errorf("export: render document HTML: %w", err)
+		return nil, fmt.Errorf("export: render document HTML: %w", err)
 	}
-	page := "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>" + escapeHTML(title) + "</title><style>" + documentCSS + "</style></head><body><article class=\"document\">" + rendered.String() + "</article></body></html>"
-	return writeAtomic(outputPath, []byte(page), 0o644)
+	page := "<!doctype html><html lang=\"en\"><head>" + headExtra + "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>" + escapeHTML(title) + "</title><style>" + documentCSS + "</style></head><body><article class=\"document\">" + rendered.String() + "</article></body></html>"
+	return []byte(page), nil
+}
+
+// docsRenderCSP locks down the printed document page. Documents may carry raw
+// HTML and the page is loaded from a local file, so scripts, frames, objects
+// and every file: load are refused; images inside the artifact are inlined
+// as data: URIs beforehand and remote images still load.
+const docsRenderCSP = "default-src 'none'; img-src data: http: https:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'"
+
+// exportDocsPDF prints the rendered document. Docs are stored as JSON with no
+// HTML entry point in the artifact, so the browser is pointed at a page
+// rendered from that JSON rather than at the artifact's content URL.
+func (m *Manager) exportDocsPDF(ctx context.Context, req ExportRequest, markdown, title, outputPath string) error {
+	page, err := renderDocsHTML(markdown, title, cspMeta(docsRenderCSP))
+	if err != nil {
+		return err
+	}
+	// Inline images and other assets that live inside the artifact; refs
+	// outside the artifact root are left as they are and blocked by the CSP.
+	page, err = inlineStandaloneHTML(req.RootDir, req.RootDir, page)
+	if err != nil {
+		return fmt.Errorf("export: inline document assets: %w", err)
+	}
+	return m.exportBrowserPage(ctx, req, "document.html", page, outputPath)
 }
 
 const documentCSS = `

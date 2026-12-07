@@ -59,7 +59,7 @@ func (m *Manager) exportWhiteboard(ctx context.Context, req ExportRequest, outpu
 	case "svg":
 		return exportWhiteboardSVG(req.RootDir, outputPath)
 	case "png":
-		return m.exportBrowser(ctx, req, outputPath)
+		return m.exportWhiteboardPNG(ctx, req, outputPath)
 	case "zip":
 		return zipDirectory(ctx, req.RootDir, outputPath)
 	default:
@@ -101,9 +101,63 @@ func loadBoard(root string) (boardDocument, []boardPoint, error) {
 }
 
 func exportWhiteboardSVG(root, outputPath string) error {
-	board, points, err := loadBoard(root)
+	svg, _, _, err := buildWhiteboardSVG(root)
 	if err != nil {
 		return err
+	}
+	return writeAtomic(outputPath, []byte(svg), 0o644)
+}
+
+// whiteboardPNGMaxSide caps the longer side of a PNG whose size was not given.
+const whiteboardPNGMaxSide = 2400.0
+
+// exportWhiteboardPNG rasterizes the same vector rendering as the SVG export.
+// Boards are stored as JSON with no HTML entry point in the artifact, so the
+// browser renders a page that inlines the generated SVG.
+func (m *Manager) exportWhiteboardPNG(ctx context.Context, req ExportRequest, outputPath string) error {
+	svg, svgWidth, svgHeight, err := buildWhiteboardSVG(req.RootDir)
+	if err != nil {
+		return err
+	}
+	width, height := whiteboardPNGSize(req.Width, req.Height, svgWidth, svgHeight)
+	inline := strings.TrimSpace(svg)
+	if strings.HasPrefix(inline, "<?xml") {
+		if end := strings.Index(inline, "?>"); end >= 0 {
+			inline = strings.TrimSpace(inline[end+2:])
+		}
+	}
+	// Board images are already inlined as data: URIs, so the page needs no
+	// other loads at all.
+	page := "<!doctype html><html><head>" + cspMeta("default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'") + "<meta charset=\"utf-8\"><style>html,body{margin:0;width:100%;height:100%;background:#fff;overflow:hidden}svg{display:block;width:100vw;height:100vh}</style></head><body>" + inline + "</body></html>"
+	sized := req
+	sized.Width, sized.Height = width, height
+	return m.exportBrowserPage(ctx, sized, "board.html", []byte(page), outputPath)
+}
+
+// whiteboardPNGSize keeps the board's aspect ratio: an explicit size wins, a
+// single explicit side derives the other, and no size scales the board so its
+// longer side is at most whiteboardPNGMaxSide.
+func whiteboardPNGSize(reqWidth, reqHeight int, svgWidth, svgHeight float64) (int, int) {
+	svgWidth = math.Max(svgWidth, 1)
+	svgHeight = math.Max(svgHeight, 1)
+	switch {
+	case reqWidth > 0 && reqHeight > 0:
+		return reqWidth, reqHeight
+	case reqWidth > 0:
+		return reqWidth, max(1, int(math.Round(float64(reqWidth)*svgHeight/svgWidth)))
+	case reqHeight > 0:
+		return max(1, int(math.Round(float64(reqHeight)*svgWidth/svgHeight))), reqHeight
+	}
+	scale := math.Min(1, whiteboardPNGMaxSide/math.Max(svgWidth, svgHeight))
+	return max(1, int(math.Round(svgWidth*scale))), max(1, int(math.Round(svgHeight*scale)))
+}
+
+// buildWhiteboardSVG renders the board as an SVG document and returns it with
+// its intrinsic width and height.
+func buildWhiteboardSVG(root string) (string, float64, float64, error) {
+	board, points, err := loadBoard(root)
+	if err != nil {
+		return "", 0, 0, err
 	}
 	minX, minY, maxX, maxY := boardBounds(board, points)
 	padding := 24.0
@@ -125,7 +179,7 @@ func exportWhiteboardSVG(root, outputPath string) error {
 		b.WriteByte('\n')
 	}
 	b.WriteString("</svg>\n")
-	return writeAtomic(outputPath, []byte(b.String()), 0o644)
+	return b.String(), width, height, nil
 }
 
 func renderBoardItem(root string, item boardItem) string {
