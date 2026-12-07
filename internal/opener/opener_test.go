@@ -30,9 +30,18 @@ func TestOpenUsesStudioOpenerSingleArgWithoutShell(t *testing.T) {
 	if err := Open(wantURL); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	data, err := os.ReadFile(outFile)
-	if err != nil {
-		t.Fatalf("read opener output: %v", err)
+	var data []byte
+	var err error
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, err = os.ReadFile(outFile)
+		if err == nil && strings.HasSuffix(string(data), "\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("read opener output: %v (content=%q)", err, string(data))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if got := strings.TrimSpace(string(data)); got != "1|"+wantURL {
 		t.Fatalf("opener got %q, want %q", got, "1|"+wantURL)

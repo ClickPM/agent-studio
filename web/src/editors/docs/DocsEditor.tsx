@@ -396,6 +396,7 @@ function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onR
   const [commentBody, setCommentBody] = useState('');
   const [commentError, setCommentError] = useState('');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirtyRef = useRef(false);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
 
@@ -417,8 +418,13 @@ function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onR
       },
     },
     onUpdate: ({ editor: currentEditor }) => {
+      dirtyRef.current = true;
       if (saveTimer.current) clearTimeout(saveTimer.current);
-      saveTimer.current = setTimeout(() => { void onSaveRef.current(tab.id, currentEditor.getJSON()); }, 500);
+      saveTimer.current = setTimeout(() => {
+        saveTimer.current = null;
+        dirtyRef.current = false;
+        void onSaveRef.current(tab.id, currentEditor.getJSON());
+      }, 500);
     },
     onSelectionUpdate: ({ editor: currentEditor }) => {
       const { from, to } = currentEditor.state.selection;
@@ -426,9 +432,18 @@ function DocCanvas({ tab, api, comments, saveState, onSave, onAddSuggestion, onR
     },
   }, [tab.id]);
 
-  useEffect(() => () => {
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    if (editor && !editor.isDestroyed) void onSaveRef.current(tab.id, editor.getJSON());
+  useEffect(() => {
+    dirtyRef.current = false;
+    return () => {
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      if (dirtyRef.current && editor && !editor.isDestroyed) {
+        dirtyRef.current = false;
+        void onSaveRef.current(tab.id, editor.getJSON());
+      }
+    };
   }, [editor, tab.id]);
 
   const text = editor?.getText() ?? '';

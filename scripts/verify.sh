@@ -224,6 +224,7 @@ ACCEPTANCE_SCRIPTS=(
   s6-presenter.sh
   s7-guides-ds.sh
   s8-remote-ops.sh
+  s9-e2e.sh
 )
 for script in "${ACCEPTANCE_SCRIPTS[@]}"; do
   echo "--> scripts/acceptance/$script"
