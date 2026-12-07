@@ -118,6 +118,52 @@ describe('CanvasController fallback', () => {
   });
 });
 
+describe('CanvasController wheel zoom', () => {
+  it('caps the zoom step of a mouse-wheel notch while keeping small pinch deltas proportional', async () => {
+    const host = document.createElement('div');
+    Object.defineProperty(host, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(host, 'clientHeight', { value: 600, configurable: true });
+    host.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      width: 800,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(host);
+    const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const controller = new CanvasController(host);
+    const wheel = (init: WheelEventInit) => {
+      host.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, clientX: 400, clientY: 300, ...init }));
+    };
+    try {
+      await controller.init();
+      controller.setCamera({ x: 0, y: 0, zoom: 1 });
+
+      wheel({ deltaY: 100 });
+      expect(controller.getCamera().zoom).toBeCloseTo(Math.exp(-0.1), 6);
+
+      wheel({ deltaY: -100 });
+      expect(controller.getCamera().zoom).toBeCloseTo(1, 6);
+
+      wheel({ deltaY: -3, deltaMode: 1 });
+      expect(controller.getCamera().zoom).toBeCloseTo(Math.exp(0.1), 6);
+
+      controller.setCamera({ x: 0, y: 0, zoom: 1 });
+      wheel({ deltaY: 2 });
+      expect(controller.getCamera().zoom).toBeCloseTo(Math.exp(-0.02), 6);
+    } finally {
+      controller.destroy();
+      contextSpy.mockRestore();
+      host.remove();
+    }
+  });
+});
+
 describe('ImageResourceCache', () => {
   const deferred = <T,>() => {
     let resolve!: (value: T) => void;

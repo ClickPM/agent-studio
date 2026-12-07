@@ -46,6 +46,10 @@ import type {
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 8;
+const WHEEL_ZOOM_SPEED = 0.01;
+// A mouse-wheel notch reports ~100px while a trackpad pinch reports a few px per event,
+// so each event is capped to keep one notch at ~10% without slowing pinches.
+const MAX_WHEEL_ZOOM_DELTA = 10;
 const DEFAULT_GRID_SIZE = 32;
 
 interface CanvasControllerOptions extends CanvasControllerCallbacks {
@@ -753,9 +757,10 @@ export class CanvasController {
     if (this.destroyed) return;
     event.preventDefault();
     const screen = this.screenPoint(event);
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.host.clientHeight : 1;
     if (event.ctrlKey || event.metaKey) {
-      const factor = Math.exp(-event.deltaY * 0.01);
-      this.zoomAt(screen, factor);
+      const delta = clamp(event.deltaY * unit, -MAX_WHEEL_ZOOM_DELTA, MAX_WHEEL_ZOOM_DELTA);
+      this.zoomAt(screen, Math.exp(-delta * WHEEL_ZOOM_SPEED));
       this.callbacks.onGestureChange?.({ type: 'zoom', active: true });
       if (this.zoomEndTimer) clearTimeout(this.zoomEndTimer);
       this.zoomEndTimer = setTimeout(() => {
@@ -763,7 +768,6 @@ export class CanvasController {
         this.zoomEndTimer = null;
       }, 140);
     } else {
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.host.clientHeight : 1;
       this.camera = {
         ...this.camera,
         x: this.camera.x - event.deltaX * unit,
