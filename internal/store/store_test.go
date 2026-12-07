@@ -35,7 +35,7 @@ func TestFreshStoreSchemaV2AndDefaultProject(t *testing.T) {
 		t.Fatalf("unexpected default project: %+v", proj)
 	}
 
-	// Verify PRAGMA user_version = 2 and all §5.2 tables exist.
+	// Verify PRAGMA user_version = SchemaVersion and all required tables exist.
 	db, err := sql.Open("sqlite", filepath.Join(home, "studio.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -46,13 +46,13 @@ func TestFreshStoreSchemaV2AndDefaultProject(t *testing.T) {
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil {
 		t.Fatal(err)
 	}
-	if uv != 2 {
-		t.Fatalf("user_version = %d, want 2", uv)
+	if uv != store.SchemaVersion {
+		t.Fatalf("user_version = %d, want %d", uv, store.SchemaVersion)
 	}
 
 	wantTables := []string{
 		"projects", "artifacts", "blobs", "versions", "version_files",
-		"comments", "tokens", "sessions", "login_codes", "activity",
+		"comments", "tokens", "sessions", "login_codes", "activity", "shares",
 	}
 	for _, tbl := range wantTables {
 		var count int

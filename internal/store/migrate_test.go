@@ -1040,3 +1040,96 @@ func TestMigrateV1ToV2PostCommitMaterializeFailureWritesReport(t *testing.T) {
 		t.Fatalf("report.Errors missing materialization failure: %+v", report.Errors)
 	}
 }
+
+func TestMigrateV2ToV3SharesTable(t *testing.T) {
+	home := t.TempDir()
+	dbPath := filepath.Join(home, "studio.db")
+	v2DB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v2DB.Exec(schemaV2DDL); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := v2DB.Exec(
+		`INSERT INTO projects (id, slug, name, description, design_system_id, created_by, created_at, updated_at)
+		 VALUES ('p1', 'default', 'Default', '', NULL, 'system', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v2DB.Exec(
+		`INSERT INTO artifacts (id, project_id, type, title, current_version, materialized_version, created_by, created_at, updated_at)
+		 VALUES ('art-v2', 'p1', 'whiteboard', 'V2 Board', 1, 1, 'admin', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v2DB.Exec(`PRAGMA user_version = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := v2DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := New(home)
+	if err != nil {
+		t.Fatalf("migrate v2->v3 failed: %v", err)
+	}
+	defer s.Close()
+
+	var uv int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil {
+		t.Fatal(err)
+	}
+	if uv != SchemaVersion {
+		t.Fatalf("user_version after v2->v3 migration = %d, want %d", uv, SchemaVersion)
+	}
+
+	// Existing v2 artifact is preserved.
+	art, err := s.Get("art-v2")
+	if err != nil {
+		t.Fatalf("existing artifact lost after v2->v3 migration: %v", err)
+	}
+	if art.Title != "V2 Board" {
+		t.Fatalf("artifact title = %q, want V2 Board", art.Title)
+	}
+
+	// Shares table exists with all required columns and works for inserts.
+	for _, col := range []string{"id", "artifact_id", "token_hash", "token_hint", "label", "created_by", "created_at", "expires_at", "revoked_at"} {
+		has, err := s.tableHasColumn("shares", col)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !has {
+			t.Fatalf("shares table missing column %q", col)
+		}
+	}
+
+	sum := sha256.Sum256([]byte("migrated-token"))
+	err = s.CreateShare(context.Background(), ShareRow{
+		ID:         "share-1",
+		ArtifactID: "art-v2",
+		TokenHash:  hex.EncodeToString(sum[:]),
+		TokenHint:  "oken",
+		Label:      "Review",
+		CreatedBy:  "admin",
+		CreatedAt:  time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("CreateShare after v2->v3 migration failed: %v", err)
+	}
+
+	// Reopening is idempotent.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := New(home)
+	if err != nil {
+		t.Fatalf("reopen v3 store failed: %v", err)
+	}
+	defer s2.Close()
+	shares, err := s2.ListShares(context.Background(), "art-v2")
+	if err != nil || len(shares) != 1 || shares[0].ID != "share-1" {
+		t.Fatalf("ListShares after reopen = %+v, err=%v", shares, err)
+	}
+}

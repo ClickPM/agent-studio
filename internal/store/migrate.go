@@ -145,6 +145,21 @@ CREATE TABLE activity (
 );
 `
 
+const schemaV3SharesDDL = `
+CREATE TABLE IF NOT EXISTS shares (
+  id TEXT PRIMARY KEY,
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_hint TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_shares_artifact_created ON shares(artifact_id, created_at DESC);
+`
+
 func (s *Store) initOrMigrate(beforeMigrationCommit func(*sql.Tx) error) error {
 	var userVersion int
 	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
@@ -165,14 +180,26 @@ func (s *Store) initOrMigrate(beforeMigrationCommit func(*sql.Tx) error) error {
 		return s.initFreshV2()
 	}
 
-	hasProjectID, err := s.tableHasColumn("artifacts", "project_id")
-	if err != nil {
-		return err
+	if userVersion < 2 {
+		hasProjectID, err := s.tableHasColumn("artifacts", "project_id")
+		if err != nil {
+			return err
+		}
+		if hasProjectID {
+			return fmt.Errorf("store: inconsistent schema state (artifacts has project_id but user_version=%d)", userVersion)
+		}
+		if err := s.migrateV1ToV2(beforeMigrationCommit); err != nil {
+			return err
+		}
+		userVersion = 2
 	}
-	if hasProjectID {
-		return fmt.Errorf("store: inconsistent schema state (artifacts has project_id but user_version=%d)", userVersion)
+
+	if userVersion == 2 {
+		if err := s.migrateV2ToV3(); err != nil {
+			return err
+		}
 	}
-	return s.migrateV1ToV2(beforeMigrationCommit)
+	return nil
 }
 
 func (s *Store) tableHasColumn(table, column string) (bool, error) {
@@ -209,6 +236,9 @@ func (s *Store) initFreshV2() error {
 	if _, err := tx.Exec(schemaV2DDL); err != nil {
 		return fmt.Errorf("store: create v2 schema: %w", err)
 	}
+	if _, err := tx.Exec(schemaV3SharesDDL); err != nil {
+		return fmt.Errorf("store: create v3 shares schema: %w", err)
+	}
 	now := formatTime(time.Now().UTC())
 	if _, err := tx.Exec(
 		`INSERT INTO projects (id, slug, name, description, design_system_id, created_by, created_at, updated_at)
@@ -222,6 +252,47 @@ func (s *Store) initFreshV2() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit fresh schema: %w", err)
+	}
+	tx = nil
+	return nil
+}
+
+func (s *Store) migrateV2ToV3() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: begin v2->v3 migration tx: %w", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err := tx.Exec(schemaV3SharesDDL); err != nil {
+		return fmt.Errorf("store: migrate v2->v3 create shares table: %w", err)
+	}
+	fkRows, err := tx.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("store: migrate v2->v3 foreign_key_check: %w", err)
+	}
+	if fkRows.Next() {
+		var tbl, parent string
+		var rowid, fkid any
+		_ = fkRows.Scan(&tbl, &rowid, &parent, &fkid)
+		_ = fkRows.Close()
+		return fmt.Errorf("store: migrate v2->v3 foreign key violation in table %q referencing %q", tbl, parent)
+	}
+	if err := fkRows.Err(); err != nil {
+		_ = fkRows.Close()
+		return fmt.Errorf("store: migrate v2->v3 foreign_key_check: %w", err)
+	}
+	if err := fkRows.Close(); err != nil {
+		return fmt.Errorf("store: migrate v2->v3 close foreign_key_check: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 3`); err != nil {
+		return fmt.Errorf("store: migrate v2->v3 set user_version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: migrate v2->v3 commit: %w", err)
 	}
 	tx = nil
 	return nil
@@ -913,7 +984,7 @@ CREATE TABLE version_files (
 		}
 	}
 
-	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion)); err != nil {
+	if _, err := tx.Exec(`PRAGMA user_version = 2`); err != nil {
 		return fmt.Errorf("store: migrate set user_version: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
