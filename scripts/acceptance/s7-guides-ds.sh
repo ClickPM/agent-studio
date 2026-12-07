@@ -130,7 +130,7 @@ grep -q '0b6e4f' "$H/artifacts/$DES/project/design-system/tokens.css" || acc_fai
 # API install without designSystemId uses the project default's latest version
 PG=$BRANDED_page
 api_json POST "/api/artifacts/$PG/design-system/install" '{}'
-expect_status 201 "install project default DS"
+case "$HTTP_STATUS" in 200 | 201) ;; *) acc_fail "install project default DS: HTTP $HTTP_STATUS $(body)" ;; esac
 assert_eq "$(jbody .version.kind)" "ds_install" "install version kind"
 assert_eq "$(jbody .artifact.designSystemVersion)" "$NEWDSV" "install picks the latest DS version"
 api GET "/api/artifacts/$PG"

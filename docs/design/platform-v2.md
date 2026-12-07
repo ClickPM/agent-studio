@@ -312,7 +312,7 @@ func (s *Service) EnsureMaterialized(ctx, artifactID string) (workDir string, er
 | `POST …/sheets/eval`、`POST …/sheets/import-csv` | 同现有（import 为 kind=csv_import） | |
 | comments：`GET/POST …/comments`、`…/{cid}/reply`、`…/{cid}/resolve`、`GET /api/comments/pending?project&artifact` | author 由 principal 决定；`versionNumber` 默认 HEAD | |
 | `POST …/check?version` | | `CheckResult` |
-| `POST …/design-system/generate`、`POST …/design-system/install {designSystemId?, baseVersion?}`、`GET …/design-system` | install 缺省用项目默认 DS 的最新版本 | `PublishResult` / `DSStatus` |
+| `POST …/design-system/generate`、`POST …/design-system/install {designSystemId?, baseVersion?}`、`GET …/design-system` | install 缺省用项目默认 DS 的最新版本；`baseVersion` 可选（给出且落后 → 409） | 200 `PublishResult` / `DSStatus` |
 | `POST …/taste`、`POST …/snapshot`、`POST …/export` | 同现有；渲染走 internal render listener 的签名 content URL；返回 `downloadUrl`（`/dl/{cap}/…`，15 分钟有效，可直接 curl） | |
 | `POST /api/blobs` | 原始字节流；可选 `X-Content-SHA256: <hex>` 校验 | 201 `{sha256, size}` |
 | `HEAD /api/blobs/{sha256}` | | 200 / 404 |
