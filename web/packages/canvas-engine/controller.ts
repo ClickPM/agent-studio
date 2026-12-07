@@ -1,4 +1,4 @@
-import { Application, Container, Graphics, Sprite, Text, type TextStyleFontWeight } from 'pixi.js';
+import { Application, Container, Graphics, Sprite, Text, Texture, type TextStyleFontWeight } from 'pixi.js';
 import { getStroke } from 'perfect-freehand';
 import {
   applyResizeHandle,
@@ -16,6 +16,7 @@ import {
   resizeVectorNode,
   unionRects,
 } from './geometry';
+import { ImageResourceCache } from './imageCache';
 import { computeSnap } from './snap';
 import { SpatialIndex } from './spatial';
 import type {
@@ -264,6 +265,7 @@ export class CanvasController {
   private fallbackCanvas: HTMLCanvasElement | null = null;
   private fallbackContext: CanvasRenderingContext2D | null = null;
   private fallbackImages = new Map<string, HTMLImageElement>();
+  private readonly imageTextures = new ImageResourceCache<Texture>(loadImageTexture, (texture) => texture.destroy(true));
   private content: Container | null = null;
   private grid: Graphics | null = null;
   private selectionGraphics: Graphics | null = null;
@@ -1256,7 +1258,21 @@ export class CanvasController {
   }
 
   private drawImage(container: Container, node: ImageNode): void {
-    const sprite = Sprite.from(node.src);
+    const texture = this.imageTextures.get(node.src);
+    if (!texture) {
+      // Keep the slot visible while the image loads, and when it fails to load.
+      container.addChild(
+        new Graphics()
+          .rect(0, 0, Math.max(1, node.width), Math.max(1, node.height))
+          .fill({ color: 0xf1f5f9 })
+          .stroke({ width: 1, color: 0xcbd5e1 }),
+      );
+      void this.imageTextures.request(node.src).then((loaded) => {
+        if (loaded) this.redrawImages(node.src);
+      });
+      return;
+    }
+    const sprite = new Sprite(texture);
     sprite.width = Math.max(1, node.width);
     sprite.height = Math.max(1, node.height);
     container.addChild(sprite);
@@ -1265,6 +1281,17 @@ export class CanvasController {
       container.addChild(mask);
       sprite.mask = mask;
     }
+  }
+
+  /** Redraws the image nodes showing `src` once its texture has loaded. */
+  private redrawImages(src: string): void {
+    if (this.destroyed) return;
+    for (const record of this.vectorDisplays.values()) {
+      if (record.node.kind === 'image' && record.node.src === src && !record.container.destroyed) {
+        this.drawDisplay(record);
+      }
+    }
+    this.requestRender();
   }
 
   private drawFrame(container: Container, node: FrameNode): void {
@@ -1757,6 +1784,8 @@ export class CanvasController {
     this.grid = null;
     this.selectionGraphics = null;
     this.previewContainer = null;
+    // Release textures while the renderer that may hold their GPU copies still exists.
+    this.imageTextures.clear();
     if (this.app) {
       this.app.destroy({ removeView: true }, { children: true });
       this.app = null;
@@ -1767,6 +1796,19 @@ export class CanvasController {
     this.fallbackImages.clear();
     this.host.classList.remove('canvas-engine-host');
   }
+}
+
+/** Decodes an image element and wraps it in a texture; Pixi v8 cannot load a URL on demand. */
+function loadImageTexture(src: string): Promise<Texture> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    // WebGL refuses to upload cross-origin pixels without CORS; data and blob URLs need no request.
+    if (!/^(data|blob):/i.test(src)) image.crossOrigin = 'anonymous';
+    image.decoding = 'async';
+    image.onload = () => resolve(Texture.from(image));
+    image.onerror = () => reject(new Error(`image failed to load: ${src.slice(0, 120)}`));
+    image.src = src;
+  });
 }
 
 function resizeHandlePositions(rect: Rect): Point[] {

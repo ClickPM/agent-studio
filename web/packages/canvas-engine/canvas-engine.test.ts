@@ -2,6 +2,7 @@ import { getStroke } from 'perfect-freehand';
 import { describe, expect, it, vi } from 'vitest';
 import { CanvasController } from './controller';
 import { getArrowGeometry, getArrowheadTriangle, getVectorBounds } from './geometry';
+import { ImageResourceCache } from './imageCache';
 import { computeArtboardLOD } from './lod';
 import { computeSnap } from './snap';
 import { SpatialIndex } from './spatial';
@@ -114,6 +115,61 @@ describe('CanvasController fallback', () => {
       contextSpy.mockRestore();
       host.remove();
     }
+  });
+});
+
+describe('ImageResourceCache', () => {
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  it('loads each source once and serves the loaded resource afterwards', async () => {
+    const load = deferred<string>();
+    const loader = vi.fn(() => load.promise);
+    const cache = new ImageResourceCache<string>(loader);
+    const first = cache.request('a.png');
+    const second = cache.request('a.png');
+    expect(cache.get('a.png')).toBeUndefined();
+    load.resolve('texture-a');
+    await expect(first).resolves.toBe('texture-a');
+    await expect(second).resolves.toBe('texture-a');
+    await expect(cache.request('a.png')).resolves.toBe('texture-a');
+    expect(cache.get('a.png')).toBe('texture-a');
+    expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it('remembers failures instead of retrying, and ignores empty sources', async () => {
+    const loader = vi.fn(() => Promise.reject(new Error('404')));
+    const cache = new ImageResourceCache<string>(loader);
+    await expect(cache.request('missing.png')).resolves.toBeNull();
+    await expect(cache.request('missing.png')).resolves.toBeNull();
+    await expect(cache.request('')).resolves.toBeNull();
+    expect(cache.hasFailed('missing.png')).toBe(true);
+    expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it('disposes loaded resources on clear and drops loads that finish afterwards', async () => {
+    const late = deferred<string>();
+    const dispose = vi.fn();
+    const cache = new ImageResourceCache<string>(
+      (src) => (src === 'late.png' ? late.promise : Promise.resolve(`texture-${src}`)),
+      dispose,
+    );
+    await cache.request('early.png');
+    const pending = cache.request('late.png');
+    cache.clear();
+    expect(dispose).toHaveBeenCalledWith('texture-early.png');
+    late.resolve('texture-late');
+    await expect(pending).resolves.toBeNull();
+    expect(dispose).toHaveBeenCalledWith('texture-late');
+    expect(cache.get('early.png')).toBeUndefined();
+    expect(cache.get('late.png')).toBeUndefined();
   });
 });
 
