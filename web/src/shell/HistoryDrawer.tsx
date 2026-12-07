@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, FileDiff, RotateCcw, X } from 'lucide-react';
-import { buildContentFileUrl, studioClient } from '../api/client';
+import { buildContentFileUrl, isUnauthorizedError, studioClient } from '../api/client';
 import { useStudioStore } from '../store/studioStore';
 import { ARTIFACT_IFRAME_SANDBOX, type ArtifactRecord, type VersionMetaRecord } from '../editors/types';
 import { defaultArtifactViewPath } from '../router';
@@ -54,6 +54,7 @@ export function HistoryDrawer({
   // Selected version preview URL
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   // Active diff files (either selectedVersion vs N-1 OR compareFrom vs compareTo)
   const [diffFiles, setDiffFiles] = useState<DiffFileEntry[]>([]);
@@ -118,12 +119,14 @@ export function HistoryDrawer({
     setRestoreError(null);
     if (selectedVersion === null || isCompareMode) {
       setPreviewUrl('');
+      setPreviewError(null);
       setPreviewLoading(false);
       return;
     }
     let cancelled = false;
     setPreviewLoading(true);
     setPreviewUrl('');
+    setPreviewError(null);
     void studioClient
       .getContentUrl(artifact.id, selectedVersion)
       .then((res) => {
@@ -131,8 +134,13 @@ export function HistoryDrawer({
         const viewPath = defaultArtifactViewPath(artifact.type);
         setPreviewUrl(buildContentFileUrl(res.baseUrl, viewPath));
       })
-      .catch(() => {
-        if (!cancelled) setPreviewUrl('');
+      .catch((cause) => {
+        if (!cancelled) {
+          setPreviewUrl('');
+          if (!isUnauthorizedError(cause)) {
+            setPreviewError(cause instanceof Error ? cause.message : String(cause));
+          }
+        }
       })
       .finally(() => {
         if (!cancelled) setPreviewLoading(false);
@@ -426,7 +434,13 @@ export function HistoryDrawer({
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => void store.refreshVersions(artifact.id, { append: true })}
+                  onClick={() =>
+                    void store.refreshVersions(artifact.id, { append: true }).catch((cause) => {
+                      if (!isUnauthorizedError(cause)) {
+                        setListError(cause instanceof Error ? cause.message : String(cause));
+                      }
+                    })
+                  }
                 >
                   Load older versions
                 </Button>
@@ -517,6 +531,10 @@ export function HistoryDrawer({
                   {previewLoading ? (
                     <div className="history-loading">
                       <Spinner label="Loading preview" />
+                    </div>
+                  ) : previewError ? (
+                    <div className="inline-error" role="alert">
+                      {previewError}
                     </div>
                   ) : previewUrl ? (
                     <iframe

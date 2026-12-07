@@ -79,6 +79,7 @@ export interface ActivityRecord {
   agentLabel: string;
   projectId: string | null;
   artifactId: string | null;
+  artifactTitle?: string;
   action: string;
   versionNumber: number | null;
 }

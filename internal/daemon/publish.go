@@ -260,7 +260,11 @@ func (s *Server) buildPublishResult(ctx context.Context, r *http.Request, res *v
 		preferEmbedded = true
 	}
 	principal, _ := auth.PrincipalFromContext(ctx)
-	presented := s.presenter.Present(ctx, principal, res.Artifact.ID, preferEmbedded)
+	reason := "write"
+	if res.Version != nil && res.Version.Kind != "" {
+		reason = res.Version.Kind
+	}
+	presented := s.presenter.PresentArtifact(ctx, principal, res.Artifact.ProjectID, res.Artifact.ID, reason, preferEmbedded, false)
 	var diagnostics *CheckResult
 	if runCheck {
 		var err error
@@ -706,8 +710,67 @@ func (s *Server) openArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	preferEmbedded := body.PreferEmbedded || r.Header.Get("X-Studio-Prefer-Embedded") == "1"
+	s.handleOpenTarget(w, r, "/a/"+url.PathEscape(artifact.ID), artifact.ProjectID, artifact.ID, artifact.Title, preferEmbedded)
+}
+
+func (s *Server) openWorkbench(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Project        string `json:"project"`
+		PreferEmbedded bool   `json:"preferEmbedded"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := s.decodeJSON(r, &body); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+	}
+	targetPath := "/"
+	projectID := ""
+	if projRef := strings.TrimSpace(body.Project); projRef != "" {
+		proj, err := s.store.GetProject(r.Context(), projRef)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		projectID = proj.ID
+		targetPath = "/p/" + url.PathEscape(proj.Slug)
+	}
+	preferEmbedded := body.PreferEmbedded || r.Header.Get("X-Studio-Prefer-Embedded") == "1"
+	s.handleOpenTarget(w, r, targetPath, projectID, "", "", preferEmbedded)
+}
+
+func (s *Server) handleOpenTarget(w http.ResponseWriter, r *http.Request, targetPath, projectID, artifactID, artifactTitle string, preferEmbedded bool) {
 	principal, _ := auth.PrincipalFromContext(r.Context())
-	presented := s.presenter.Present(r.Context(), principal, artifact.ID, preferEmbedded)
+	s.recordActivity(r.Context(), store.ActivityInput{
+		Actor:      principal.Actor,
+		TokenName:  principal.TokenName,
+		AgentLabel: principal.AgentLabel,
+		ProjectID:  projectID,
+		ArtifactID: artifactID,
+		Action:     "open",
+	})
+	s.emitAgentActivity(agentActivityEvent{
+		Actor:         principal.Actor,
+		TokenName:     principal.TokenName,
+		AgentLabel:    principal.AgentLabel,
+		ProjectID:     projectID,
+		ArtifactID:    artifactID,
+		ArtifactTitle: artifactTitle,
+		Action:        "open",
+	})
+	presented, err := s.presenter.PresentPath(r.Context(), presentRequest{
+		Principal:      principal,
+		TargetPath:     targetPath,
+		ProjectID:      projectID,
+		ArtifactID:     artifactID,
+		Reason:         "open",
+		PreferEmbedded: preferEmbedded,
+		ExplicitOpen:   true,
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"viewUrl":   presented.ViewURL,
 		"presented": presented,

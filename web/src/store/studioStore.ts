@@ -3,6 +3,7 @@ import {
   buildHelloMessage,
   buildStateMessage,
   connectStudioSocket,
+  isUnauthorizedError,
   StudioApiError,
   studioClient,
   updateContentBaseVersion,
@@ -27,9 +28,7 @@ export type DrawerName = 'comments' | 'check' | 'export';
 export type ThemeMode = 'dark' | 'light';
 export type AuthState = 'unknown' | 'authenticated' | 'unauthenticated';
 
-export interface ActivityItemRecord extends ActivityRecord {
-  artifactTitle?: string;
-}
+export type ActivityItemRecord = ActivityRecord;
 
 interface StudioState {
   authState: AuthState;
@@ -38,7 +37,6 @@ interface StudioState {
   projects: ProjectRecord[];
   activity: ActivityItemRecord[];
   artifacts: ArtifactRecord[];
-  artifactTitles: Record<string, string>;
   activeProjectSlug: string | null;
   activeProject: ProjectRecord | null;
   projectArtifacts: ArtifactRecord[];
@@ -107,7 +105,7 @@ interface StudioState {
   applySocketEvent: (event: StudioEvent) => void;
   upsertProject: (project: ProjectRecord) => void;
   upsertArtifact: (artifact: ArtifactRecord) => void;
-  removeArtifact: (id: string) => void;
+  removeArtifact: (id: string, deletedAt?: string) => void;
 }
 
 let socketConnection: StudioSocketConnection | null = null;
@@ -239,7 +237,40 @@ function mergeVersionList(existing: VersionMetaRecord[], incoming: VersionMetaRe
   return Array.from(byNumber.values()).sort((a, b) => b.number - a.number);
 }
 
-function activityFromEvent(event: StudioEvent, knownTitles: Record<string, string>): ActivityItemRecord | null {
+function stripPathQuery(path: string): string {
+  const idx = path.search(/[?#]/);
+  const base = idx >= 0 ? path.slice(0, idx) : path;
+  return base.length > 1 ? base.replace(/\/+$/, '') : base;
+}
+
+async function fetchAllArtifacts(filters: {
+  project?: string;
+  type?: string;
+  q?: string;
+  includeDeleted?: boolean;
+}): Promise<ArtifactRecord[]> {
+  const all: ArtifactRecord[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const res = await studioClient.listArtifacts({
+      ...filters,
+      limit: 200,
+      cursor,
+    });
+    for (const item of res.artifacts) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        all.push(item);
+      }
+    }
+    if (!res.nextCursor || res.nextCursor === cursor) break;
+    cursor = res.nextCursor;
+  }
+  return all;
+}
+
+function activityFromEvent(event: StudioEvent): ActivityItemRecord | null {
   const payload = (event.payload && typeof event.payload === 'object' ? event.payload : {}) as Record<string, unknown>;
   const action = typeof payload.action === 'string' ? payload.action : '';
   if (!action) return null;
@@ -255,8 +286,10 @@ function activityFromEvent(event: StudioEvent, knownTitles: Record<string, strin
     typeof payload.versionNumber === 'number' && Number.isInteger(payload.versionNumber)
       ? payload.versionNumber
       : null;
-  const payloadTitle = typeof payload.artifactTitle === 'string' ? payload.artifactTitle : undefined;
-  const artifactTitle = payloadTitle || (artifactId ? knownTitles[artifactId] : undefined);
+  const artifactTitle =
+    typeof payload.artifactTitle === 'string' && payload.artifactTitle
+      ? payload.artifactTitle
+      : undefined;
   const ts =
     typeof event.timestamp === 'number' && event.timestamp > 0
       ? new Date(event.timestamp).toISOString()
@@ -283,7 +316,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   projects: [],
   activity: [],
   artifacts: [],
-  artifactTitles: {},
   activeProjectSlug: null,
   activeProject: null,
   projectArtifacts: [],
@@ -370,6 +402,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       commentsOpen: false,
       checkOpen: false,
       exportOpen: false,
+      error: null,
     });
   },
 
@@ -397,30 +430,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   refreshActivity: async (project) => {
     const result = await studioClient.listActivity({ project, limit: 50 });
-    set((state) => ({
-      activity: result.activity.map((entry) => ({
-        ...entry,
-        artifactTitle: entry.artifactId ? state.artifactTitles[entry.artifactId] : undefined,
-      })),
-    }));
+    set({ activity: result.activity });
   },
 
   refreshArtifacts: async () => {
-    const result = await studioClient.listArtifacts({ includeDeleted: true, limit: 200 });
-    const live = result.artifacts.filter((a) => !a.deletedAt);
-    set((state) => {
-      const titles = { ...state.artifactTitles };
-      for (const a of result.artifacts) titles[a.id] = a.title;
-      return {
-        artifacts: live,
-        artifactTitles: titles,
-        activity: state.activity.map((item) =>
-          item.artifactId && !item.artifactTitle && titles[item.artifactId]
-            ? { ...item, artifactTitle: titles[item.artifactId] }
-            : item,
-        ),
-      };
-    });
+    const artifacts = await fetchAllArtifacts({ includeDeleted: false });
+    set({ artifacts: artifacts.filter((a) => !a.deletedAt) });
   },
 
   createProject: async (input) => {
@@ -432,21 +447,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   openProject: async (slug, includeDeleted = false) => {
     set({ activeProjectSlug: slug, projectLoading: true, error: null });
     try {
-      const [projRes, artRes] = await Promise.all([
+      const [projRes, projectArtifacts] = await Promise.all([
         studioClient.getProject(slug),
-        studioClient.listArtifacts({ project: slug, includeDeleted, limit: 200 }),
+        fetchAllArtifacts({ project: slug, includeDeleted }),
       ]);
       if (get().activeProjectSlug !== slug) return;
       get().upsertProject(projRes.project);
-      set((state) => {
-        const titles = { ...state.artifactTitles };
-        for (const a of artRes.artifacts) titles[a.id] = a.title;
-        return {
-          activeProject: projRes.project,
-          projectArtifacts: artRes.artifacts,
-          artifactTitles: titles,
-          projectLoading: false,
-        };
+      set({
+        activeProject: projRes.project,
+        projectArtifacts,
+        projectLoading: false,
       });
     } catch (cause) {
       if (get().activeProjectSlug !== slug) return;
@@ -454,22 +464,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         projectLoading: false,
         activeProject: null,
         projectArtifacts: [],
-        error: cause instanceof Error ? cause.message : String(cause),
+        error: isUnauthorizedError(cause) ? null : cause instanceof Error ? cause.message : String(cause),
       });
     }
   },
 
   refreshProjectArtifacts: async (slug, includeDeleted = false) => {
-    const res = await studioClient.listArtifacts({ project: slug, includeDeleted, limit: 200 });
+    const projectArtifacts = await fetchAllArtifacts({ project: slug, includeDeleted });
     if (get().activeProjectSlug !== slug) return;
-    set((state) => {
-      const titles = { ...state.artifactTitles };
-      for (const a of res.artifacts) titles[a.id] = a.title;
-      return {
-        projectArtifacts: res.artifacts,
-        artifactTitles: titles,
-      };
-    });
+    set({ projectArtifacts });
   },
 
   openArtifact: async (id) => {
@@ -502,13 +505,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         void studioClient
           .getProject(activeArtifact.projectId)
           .then((res) => get().upsertProject(res.project))
-          .catch(() => undefined);
+          .catch((cause) => {
+            if (get().activeArtifactId === id && !isUnauthorizedError(cause)) {
+              set({ error: cause instanceof Error ? cause.message : String(cause) });
+            }
+          });
       }
       set((state) => ({
         activeArtifact,
         activeVersion: detail.version,
         activeDesignSystem: detail.designSystem,
-        artifactTitles: { ...state.artifactTitles, [activeArtifact.id]: activeArtifact.title },
         contentBaseUrl: content.baseUrl,
         contentVersion: content.version,
         contentExpiresAt: Date.parse(content.expiresAt) || 0,
@@ -520,7 +526,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }));
     } catch (error) {
       if (get().activeArtifactId !== id) return;
-      set({ loading: false, error: error instanceof Error ? error.message : String(error) });
+      set({
+        loading: false,
+        error: isUnauthorizedError(error) ? null : error instanceof Error ? error.message : String(error),
+      });
     }
   },
 
@@ -592,8 +601,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         contentVersion: content.version,
         contentExpiresAt: Date.parse(content.expiresAt) || 0,
       });
-    } catch {
-      // Keep existing URL if refresh fails transiently.
+    } catch (cause) {
+      if (get().activeArtifactId === id && !isUnauthorizedError(cause)) {
+        set({ error: cause instanceof Error ? cause.message : String(cause) });
+      }
     }
   },
 
@@ -655,8 +666,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   deleteArtifact: async (id) => {
-    await studioClient.deleteArtifact(id);
-    get().removeArtifact(id);
+    const result = await studioClient.deleteArtifact(id);
+    get().removeArtifact(id, result.artifact?.deletedAt);
   },
 
   restoreArtifact: async (id) => {
@@ -785,9 +796,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   applySocketEvent: (event) => {
     const state = get();
     if (event.type === 'workbench.navigate') {
+      if (!state.followAgent) return;
       const payload = event.payload as { path?: unknown } | undefined;
       if (typeof payload?.path === 'string' && payload.path.startsWith('/') && !payload.path.startsWith('//')) {
         const safe = sanitizeNextPath(payload.path);
+        if (stripPathQuery(state.currentPath) === stripPathQuery(safe)) return;
         navigateHandler?.(safe);
       }
       return;
@@ -800,7 +813,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
 
     if (event.type === 'agent.activity') {
-      const item = activityFromEvent(event, state.artifactTitles);
+      const item = activityFromEvent(event);
       if (item) {
         set((current) => ({
           activity: [item, ...current.activity].slice(0, 100),
@@ -854,9 +867,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
 
     if (event.type === 'artifact.deleted') {
-      const payload = event.payload as { id?: string; artifactId?: string } | undefined;
-      const id = payload?.id ?? event.artifactId;
-      if (id) state.removeArtifact(id);
+      const artifact = artifactFromPayload(event.payload);
+      const payload = event.payload as { id?: string; deletedAt?: string } | undefined;
+      const id = artifact?.id ?? payload?.id ?? event.artifactId;
+      const deletedAt = artifact?.deletedAt ?? payload?.deletedAt;
+      if (id) state.removeArtifact(id, deletedAt);
       return;
     }
 
@@ -915,27 +930,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         nextProjectArtifacts = state.projectArtifacts.filter((item) => item.id !== artifact.id);
       }
 
-      const nextTitles = { ...state.artifactTitles, [artifact.id]: artifact.title };
       return {
         artifacts: nextArtifacts,
         projectArtifacts: nextProjectArtifacts,
-        artifactTitles: nextTitles,
-        activity: state.activity.map((item) =>
-          item.artifactId === artifact.id && !item.artifactTitle
-            ? { ...item, artifactTitle: artifact.title }
-            : item,
-        ),
       };
     });
   },
 
-  removeArtifact: (id) => {
-    const deletedAt = new Date().toISOString();
+  removeArtifact: (id, deletedAt) => {
     set((state) => ({
       artifacts: state.artifacts.filter((artifact) => artifact.id !== id),
-      projectArtifacts: state.projectArtifacts.map((artifact) =>
-        artifact.id === id ? { ...artifact, deletedAt } : artifact,
-      ),
+      projectArtifacts: deletedAt
+        ? state.projectArtifacts.map((artifact) =>
+            artifact.id === id ? { ...artifact, deletedAt } : artifact,
+          )
+        : state.projectArtifacts.filter((artifact) => artifact.id !== id),
       ...(state.activeArtifactId === id
         ? {
             activeArtifactId: null,

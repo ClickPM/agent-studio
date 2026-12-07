@@ -322,19 +322,22 @@ type ActivityFilter struct {
 	Limit     int
 }
 
-// ListActivity returns activity rows newest-first.
+// ListActivity returns activity rows newest-first, joining artifact titles
+// (including soft-deleted artifacts) so clients do not need to join locally.
 func (s *Store) ListActivity(ctx context.Context, filter ActivityFilter) ([]*types.ActivityEntry, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	query := `SELECT id, ts, actor, token_name, agent_label, project_id, artifact_id, action, version_number
-	          FROM activity`
+	query := `SELECT act.id, act.ts, act.actor, act.token_name, act.agent_label,
+	                 act.project_id, act.artifact_id, a.title, act.action, act.version_number
+	          FROM activity act
+	          LEFT JOIN artifacts a ON a.id = act.artifact_id`
 	var args []any
 	if filter.ProjectID != "" {
-		query += ` WHERE project_id = ?`
+		query += ` WHERE act.project_id = ?`
 		args = append(args, filter.ProjectID)
 	}
-	query += ` ORDER BY id DESC`
+	query += ` ORDER BY act.id DESC`
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
@@ -351,11 +354,11 @@ func (s *Store) ListActivity(ctx context.Context, filter ActivityFilter) ([]*typ
 	for rows.Next() {
 		var entry types.ActivityEntry
 		var tsStr string
-		var projID, artID sql.NullString
+		var projID, artID, artTitle sql.NullString
 		var verNum sql.NullInt64
 		if err := rows.Scan(
 			&entry.ID, &tsStr, &entry.Actor, &entry.TokenName, &entry.AgentLabel,
-			&projID, &artID, &entry.Action, &verNum,
+			&projID, &artID, &artTitle, &entry.Action, &verNum,
 		); err != nil {
 			return nil, err
 		}
@@ -371,6 +374,9 @@ func (s *Store) ListActivity(ctx context.Context, filter ActivityFilter) ([]*typ
 		if artID.Valid && artID.String != "" {
 			v := artID.String
 			entry.ArtifactID = &v
+		}
+		if artTitle.Valid && artTitle.String != "" {
+			entry.ArtifactTitle = artTitle.String
 		}
 		if verNum.Valid {
 			n := int(verNum.Int64)

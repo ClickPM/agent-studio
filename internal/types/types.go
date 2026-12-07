@@ -82,6 +82,7 @@ type ActivityEntry struct {
 	AgentLabel    string    `json:"agentLabel"`
 	ProjectID     *string   `json:"projectId"`
 	ArtifactID    *string   `json:"artifactId"`
+	ArtifactTitle string    `json:"artifactTitle,omitempty"`
 	Action        string    `json:"action"`
 	VersionNumber *int      `json:"versionNumber"`
 }

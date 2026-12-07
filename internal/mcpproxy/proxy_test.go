@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -63,12 +64,21 @@ func (b *proxyTestBrowser) TasteExtract(_ context.Context, u string) (browser.Ta
 
 func startRealDaemon(t *testing.T) (string, string, string) {
 	t.Helper()
-	home := t.TempDir()
-	srv, err := daemon.New(daemon.Config{
-		HomeDir: home,
-		Addr:    "127.0.0.1:0",
-		Browser: newProxyTestBrowser(t),
+	return startRealDaemonWithConfig(t, daemon.Config{
+		OpenBrowser: daemon.OpenBrowserNever,
 	})
+}
+
+func startRealDaemonWithConfig(t *testing.T, cfg daemon.Config) (string, string, string) {
+	t.Helper()
+	home := t.TempDir()
+	cfg.HomeDir = home
+	cfg.Addr = "127.0.0.1:0"
+	cfg.Browser = newProxyTestBrowser(t)
+	if cfg.Opener == nil {
+		cfg.Opener = func(string) error { return nil }
+	}
+	srv, err := daemon.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,11 +294,11 @@ func TestProxyThreeInterceptionsAndLabelPrecedence(t *testing.T) {
 	}
 	openMu.Unlock()
 
-	// Explicit studio_open DOES open browser again.
+	// Subsequent studio_open does NOT re-open locally (thin client opens loginUrl at most once per process, §8).
 	h1.callTool("studio_open", map[string]any{"artifact_id": artID})
 	openMu.Lock()
-	if len(opened) != 2 {
-		t.Fatalf("explicit studio_open should open browser, got %v", opened)
+	if len(opened) != 1 {
+		t.Fatalf("thin client should open at most once per process, got %v", opened)
 	}
 	openMu.Unlock()
 
@@ -388,5 +398,90 @@ func TestProxyThreeInterceptionsAndLabelPrecedence(t *testing.T) {
 		if got != wantLabel {
 			t.Fatalf("v%d agent_label = %q, want %q", v, got, wantLabel)
 		}
+	}
+}
+
+func TestProxyDefersToDaemonAutoOpenAndLogsOpenerError(t *testing.T) {
+	var daemonMu sync.Mutex
+	var daemonOpened []string
+	_, baseURL, token := startRealDaemonWithConfig(t, daemon.Config{
+		OpenBrowser: daemon.OpenBrowserAuto,
+		Opener: func(u string) error {
+			daemonMu.Lock()
+			daemonOpened = append(daemonOpened, u)
+			daemonMu.Unlock()
+			return nil
+		},
+	})
+
+	// When daemon already opens the browser (mode == "opened_browser"), thin client adds zero opens.
+	var proxyOpened []string
+	hAuto := startProxyHarness(t, mcpproxy.Config{
+		Client: client.Config{
+			ServerURL: baseURL,
+			Token:     token,
+			Opener:    func(u string) error { proxyOpened = append(proxyOpened, u); return nil },
+		},
+		Agent: "thin-auto",
+	})
+	hAuto.rpc("initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "thin-host", "version": "1"},
+	})
+	hAuto.notify("notifications/initialized")
+
+	_, pub := hAuto.callTool("studio_publish", map[string]any{
+		"type":  "page",
+		"title": "Auto Open",
+	})
+	artID := pub["artifact"].(map[string]any)["id"].(string)
+	if pub["presented"].(map[string]any)["mode"] != "opened_browser" {
+		t.Fatalf("expected daemon opened_browser, got %#v", pub["presented"])
+	}
+	if len(proxyOpened) != 0 {
+		t.Fatalf("thin client unexpectedly double-opened: %v", proxyOpened)
+	}
+	daemonMu.Lock()
+	if len(daemonOpened) != 1 {
+		t.Fatalf("daemon opener count = %d, want 1", len(daemonOpened))
+	}
+	daemonMu.Unlock()
+
+	// Explicit studio_open bypasses daemon once-per-session limit and thin client still adds none.
+	_, openRes := hAuto.callTool("studio_open", map[string]any{"artifact_id": artID})
+	if openRes["presented"].(map[string]any)["mode"] != "opened_browser" {
+		t.Fatalf("expected daemon opened_browser on explicit open, got %#v", openRes["presented"])
+	}
+	if len(proxyOpened) != 0 {
+		t.Fatalf("thin client unexpectedly opened after daemon explicit open: %v", proxyOpened)
+	}
+	daemonMu.Lock()
+	if len(daemonOpened) != 2 {
+		t.Fatalf("daemon opener count after explicit open = %d, want 2", len(daemonOpened))
+	}
+	daemonMu.Unlock()
+
+	// When thin client's local opener fails, the error is logged to stderr instead of discarded.
+	_, neverURL, neverToken := startRealDaemon(t)
+	var stderrBuf bytes.Buffer
+	hErr := startProxyHarness(t, mcpproxy.Config{
+		Client: client.Config{
+			ServerURL: neverURL,
+			Token:     neverToken,
+			Opener:    func(string) error { return errors.New("opener boom") },
+		},
+		Agent:  "thin-err",
+		Stderr: &stderrBuf,
+	})
+	hErr.rpc("initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "thin-host", "version": "1"},
+	})
+	hErr.notify("notifications/initialized")
+	hErr.callTool("studio_publish", map[string]any{"type": "page", "title": "Err Open"})
+	if !strings.Contains(stderrBuf.String(), "opener boom") {
+		t.Fatalf("expected opener error logged to stderr, got %q", stderrBuf.String())
 	}
 }

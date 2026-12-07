@@ -144,7 +144,9 @@ func newOpenCommand(options *globalOptions) *cobra.Command {
 				}
 				if !preferEmbedded {
 					if presented, ok := result["presented"].(map[string]any); ok {
-						if mode, _ := presented["mode"].(string); mode == "none" {
+						mode, _ := presented["mode"].(string)
+						clientCount, _ := presented["clientCount"].(float64)
+						if mode == "none" && clientCount == 0 {
 							target, _ := presented["loginUrl"].(string)
 							if target == "" {
 								target, _ = result["viewUrl"].(string)

@@ -32,6 +32,7 @@ type Config struct {
 	PreferEmbedded bool   // --prefer-embedded flag
 	Stdin          io.Reader
 	Stdout         io.Writer
+	Stderr         io.Writer
 }
 
 // Proxy connects to an upstream /mcp server and exposes its exact tool catalogue
@@ -44,6 +45,7 @@ type Proxy struct {
 	preferEmbedded bool
 	stdin          io.Reader
 	stdout         io.Writer
+	stderr         io.Writer
 
 	hostMu          sync.RWMutex
 	hostClientLabel string
@@ -83,6 +85,10 @@ func New(ctx context.Context, cfg Config) (*Proxy, error) {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
+	stderr := cfg.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
 
 	p := &Proxy{
 		httpClient:     httpClient,
@@ -90,6 +96,7 @@ func New(ctx context.Context, cfg Config) (*Proxy, error) {
 		preferEmbedded: cfg.PreferEmbedded,
 		stdin:          stdin,
 		stdout:         stdout,
+		stderr:         stderr,
 	}
 
 	opts := []transport.StreamableHTTPCOption{
@@ -337,24 +344,16 @@ func (p *Proxy) handleToolCall(ctx context.Context, toolName string, req mcp.Cal
 		}
 	}
 
-	// Interception 3: open loginUrl locally when presented.mode == "none" and not prefer_embedded.
+	// Interception 3: open loginUrl locally once per process when presented.mode == "none",
+	// no workbench tabs are connected, and not prefer_embedded (§8, §9.1).
 	if !callPreferEmbedded && payload != nil {
 		if presented, ok := payload["presented"].(map[string]any); ok {
 			mode, _ := presented["mode"].(string)
 			loginURL, _ := presented["loginUrl"].(string)
-			viewURL, _ := presented["viewUrl"].(string)
 			clientCount, _ := presented["clientCount"].(float64)
-			if mode == "none" {
-				target := loginURL
-				if target == "" {
-					target = viewURL
-				}
-				if target != "" {
-					if toolName == "studio_open" {
-						_ = p.httpClient.OpenBrowser(target)
-					} else if clientCount == 0 && loginURL != "" && p.openedOnce.CompareAndSwap(false, true) {
-						_ = p.httpClient.OpenBrowser(loginURL)
-					}
+			if mode == "none" && clientCount == 0 && loginURL != "" && p.openedOnce.CompareAndSwap(false, true) {
+				if err := p.httpClient.OpenBrowser(loginURL); err != nil {
+					fmt.Fprintf(p.stderr, "mcpproxy: open browser: %v\n", err)
 				}
 			}
 		}

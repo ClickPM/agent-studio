@@ -97,8 +97,10 @@ export default function App() {
 
   useEffect(() => {
     const onVisibility = () => {
+      const visible = document.visibilityState !== 'hidden';
       useStudioStore.getState().sendClientState({
-        visible: document.visibilityState !== 'hidden',
+        visible,
+        focused: visible && (typeof document.hasFocus === 'function' ? document.hasFocus() : true),
       });
     };
     const onFocus = () => {
@@ -407,6 +409,14 @@ export default function App() {
               Return to latest (v{store.activeArtifact?.currentVersion ?? displayedVersionNumber})
             </Button>
           </div>
+        </div>
+      ) : null}
+      {store.error && store.activeArtifact ? (
+        <div className="inline-error workspace-inline-error" role="alert">
+          <span>{store.error}</span>
+          <Button variant="ghost" size="sm" onClick={() => store.setError(null)}>
+            Dismiss
+          </Button>
         </div>
       ) : null}
       <div className="workspace-body">

@@ -76,6 +76,9 @@ func (s *Server) mcpHandler() http.Handler {
 		hooks.AddOnUnregisterSession(func(_ context.Context, session mcpserver.ClientSession) {
 			if session != nil && session.SessionID() != "" {
 				s.mcpSessions.Delete(session.SessionID())
+				if s.presenter != nil {
+					s.presenter.ForgetSession(session.SessionID())
+				}
 			}
 		})
 

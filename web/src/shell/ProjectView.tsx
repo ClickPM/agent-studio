@@ -16,6 +16,7 @@ import {
   Table2,
   Trash2,
 } from 'lucide-react';
+import { isUnauthorizedError } from '../api/client';
 import { useStudioStore } from '../store/studioStore';
 import type { TypeSpecRecord } from '../editors/types';
 import { GlobalStatusControls } from './GlobalStatusControls';
@@ -98,7 +99,12 @@ export function ProjectView({
   const toggleShowDeleted = () => {
     const next = !showDeleted;
     setShowDeleted(next);
-    void store.refreshProjectArtifacts(slug, next).catch(() => undefined);
+    setError(null);
+    void store.refreshProjectArtifacts(slug, next).catch((cause) => {
+      if (!isUnauthorizedError(cause)) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    });
   };
 
   const openCreate = () => {

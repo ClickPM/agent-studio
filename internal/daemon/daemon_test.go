@@ -36,6 +36,9 @@ func newTestAPI(t *testing.T) *testAPI {
 
 func newTestAPIWithConfig(t *testing.T, cfg Config) *testAPI {
 	t.Helper()
+	if cfg.Opener == nil {
+		cfg.Opener = func(string) error { return nil }
+	}
 	server, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -470,7 +473,7 @@ func TestDaemonBrowserIsLazyAndUnavailableIs503(t *testing.T) {
 }
 
 func TestDaemonStartBindsEphemeralPortAndCloses(t *testing.T) {
-	server, err := New(Config{HomeDir: t.TempDir(), Addr: "127.0.0.1:0"})
+	server, err := New(Config{HomeDir: t.TempDir(), Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

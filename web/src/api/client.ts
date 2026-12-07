@@ -144,6 +144,10 @@ export class StudioApiError extends Error {
   }
 }
 
+export function isUnauthorizedError(cause: unknown): boolean {
+  return cause instanceof StudioApiError && cause.status === 401;
+}
+
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
@@ -247,7 +251,7 @@ export interface StudioClient {
   getArtifact: (id: string) => Promise<ArtifactDetail>;
   getContentUrl: (id: string, version?: number) => Promise<ContentUrlResult>;
   updateArtifact: (id: string, input: { title?: string; project?: string; designSystemId?: string }) => Promise<{ artifact: ArtifactRecord; version?: number }>;
-  deleteArtifact: (id: string) => Promise<{ deleted: true }>;
+  deleteArtifact: (id: string) => Promise<{ deleted: true; artifact?: ArtifactRecord }>;
   restoreArtifact: (id: string) => Promise<{ artifact: ArtifactRecord }>;
   listVersions: (id: string, opts?: { limit?: number; before?: number }) => Promise<VersionListResult>;
   getVersion: (id: string, version: number) => Promise<VersionDetailResult>;

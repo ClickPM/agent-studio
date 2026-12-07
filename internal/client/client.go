@@ -18,10 +18,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/agent-studio/studio/internal/opener"
 )
 
 const DefaultAutoStartIdleTimeout = "30m"
@@ -622,23 +623,11 @@ func (c *Client) OpenBrowser(target string) error {
 	return OpenSystemBrowser(target)
 }
 
-// OpenSystemBrowser runs $STUDIO_OPENER <target> when STUDIO_OPENER is set,
-// otherwise invokes the platform browser opener.
+// OpenSystemBrowser runs $STUDIO_OPENER <target> (without a shell) when
+// STUDIO_OPENER is set, otherwise invokes the platform browser opener without
+// blocking the caller on long-running processes.
 func OpenSystemBrowser(target string) error {
-	var cmd *exec.Cmd
-	if custom := strings.TrimSpace(os.Getenv("STUDIO_OPENER")); custom != "" {
-		cmd = exec.Command(custom, target)
-	} else {
-		switch runtime.GOOS {
-		case "darwin":
-			cmd = exec.Command("open", target)
-		case "windows":
-			cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
-		default:
-			cmd = exec.Command("xdg-open", target)
-		}
-	}
-	return cmd.Run()
+	return opener.Open(target)
 }
 
 func normalizeHost(addr string) string {

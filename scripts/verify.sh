@@ -62,7 +62,7 @@ trap 'exit 143' TERM
 ./bin/studio --home "$SMOKE_HOME" types list --json \
   | jq -e '((.types | length) == 9) and (([.types[].id] | unique) == ["data", "design", "design-system", "docs", "motion", "page", "sheets", "slides", "whiteboard"])' >/dev/null
 
-./bin/studio serve --home "$SMOKE_HOME" --addr 127.0.0.1:0 >"$SMOKE_HOME/serve.log" 2>&1 &
+./bin/studio serve --home "$SMOKE_HOME" --addr 127.0.0.1:0 --open-browser never >"$SMOKE_HOME/serve.log" 2>&1 &
 SMOKE_PID=$!
 
 for ((attempt = 0; attempt < 100; attempt++)); do
@@ -221,6 +221,7 @@ ACCEPTANCE_SCRIPTS=(
   s3-publish-api.sh
   s4-mcp.sh
   s5-workbench.sh
+  s6-presenter.sh
 )
 for script in "${ACCEPTANCE_SCRIPTS[@]}"; do
   echo "--> scripts/acceptance/$script"

@@ -18,7 +18,7 @@ import (
 
 func newServeCommand(options *globalOptions) *cobra.Command {
 	var open bool
-	var mode, publicURL, contentURL string
+	var mode, openBrowser, publicURL, contentURL string
 	var maxBlobBytes, maxRequestBytes int64
 	var idleTimeout time.Duration
 	command := &cobra.Command{
@@ -32,6 +32,7 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 				HomeDir:         options.home,
 				Addr:            listenAddr,
 				Mode:            mode,
+				OpenBrowser:     openBrowser,
 				PublicURL:       publicURL,
 				ContentURL:      contentURL,
 				MaxBlobBytes:    maxBlobBytes,
@@ -84,6 +85,7 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 	}
 	command.Flags().BoolVar(&open, "open", false, "open the workbench in the system browser")
 	command.Flags().StringVar(&mode, "mode", daemon.ModeLocal, "deployment mode: local or remote")
+	command.Flags().StringVar(&openBrowser, "open-browser", "", "auto-open browser on agent activity in local mode: auto or never")
 	command.Flags().StringVar(&publicURL, "public-url", "", "public workbench/API origin URL (required in remote mode)")
 	command.Flags().StringVar(&contentURL, "content-url", "", "isolated content origin URL (required in remote mode)")
 	command.Flags().Int64Var(&maxBlobBytes, "max-blob-bytes", blobstore.DefaultMaxSize, "maximum size in bytes of a single uploaded blob")
@@ -104,6 +106,7 @@ func newMCPCommand(options *globalOptions) *cobra.Command {
 				PreferEmbedded: preferEmbedded,
 				Stdin:          cmd.InOrStdin(),
 				Stdout:         cmd.OutOrStdout(),
+				Stderr:         cmd.ErrOrStderr(),
 			})
 			if err != nil {
 				return err

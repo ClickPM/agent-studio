@@ -17,7 +17,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/agent-studio/studio/internal/auth"
 	"github.com/agent-studio/studio/internal/store"
 	"github.com/agent-studio/studio/internal/types"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -868,40 +867,18 @@ func (s *Server) mcpOpen(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 		return mcpToolRawJSON(body), nil
 	}
 
-	nextPath := "/"
+	payload := map[string]any{"preferEmbedded": preferEmbedded}
 	if hasProject && strings.TrimSpace(projectRef) != "" {
-		proj, err := s.store.GetProject(ctx, strings.TrimSpace(projectRef))
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return mcpToolErr("not_found", fmt.Sprintf("project %q not found", projectRef), nil), nil
-			}
-			return mcpToolErr("internal_error", err.Error(), nil), nil
-		}
-		nextPath = "/p/" + url.PathEscape(proj.Slug)
+		payload["project"] = strings.TrimSpace(projectRef)
 	}
-	origin := s.PublicOrigin()
-	viewURL := origin + nextPath
-	principal, _ := auth.PrincipalFromContext(ctx)
-	var loginURL string
-	if principal.TokenName != "" && origin != "" {
-		if link, err := s.auth.CreateLoginLink(ctx, principal.TokenName, nextPath, origin); err == nil && link != nil {
-			loginURL = link.URL
-		}
+	status, body, err := s.invokeAPIHandler(ctx, s.openWorkbench, http.MethodPost, "/api/open", nil, payload, nil)
+	if err != nil {
+		return mcpToolErr("internal_error", err.Error(), nil), nil
 	}
-	hint := "Open viewUrl in your browser or use loginUrl for one-time sign-in."
-	if preferEmbedded || mcpPreferEmbeddedFromContext(ctx) {
-		hint = "Embedded presentation requested; open viewUrl directly."
+	if status >= 400 {
+		return mcpErrorFromHTTP(status, body, nil), nil
 	}
-	return mcpToolJSON(map[string]any{
-		"viewUrl": viewURL,
-		"presented": Presented{
-			Mode:        "none",
-			ClientCount: s.hub.ClientCount(),
-			ViewURL:     viewURL,
-			LoginURL:    loginURL,
-			Hint:        hint,
-		},
-	}), nil
+	return mcpToolRawJSON(body), nil
 }
 
 func (s *Server) mcpCheck(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

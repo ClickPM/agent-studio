@@ -7,6 +7,7 @@ import {
   MessageSquare,
   RefreshCw,
 } from 'lucide-react';
+import { isUnauthorizedError } from '../api/client';
 import { useStudioStore } from '../store/studioStore';
 import type { VersionMetaRecord } from '../editors/types';
 import { GlobalStatusControls } from './GlobalStatusControls';
@@ -61,8 +62,11 @@ export function WorkspaceTopBar({
     }
     try {
       await store.renameArtifact(artifact.id, next);
-    } catch {
+    } catch (cause) {
       setTitle(artifact.title);
+      if (!isUnauthorizedError(cause)) {
+        store.setError(cause instanceof Error ? cause.message : String(cause));
+      }
     }
   };
 
@@ -158,7 +162,13 @@ export function WorkspaceTopBar({
           variant="ghost"
           size="sm"
           className={cx(store.checkOpen && 'is-active')}
-          onClick={() => void store.runCheck().catch(() => undefined)}
+          onClick={() =>
+            void store.runCheck().catch((cause) => {
+              if (!isUnauthorizedError(cause)) {
+                store.setError(cause instanceof Error ? cause.message : String(cause));
+              }
+            })
+          }
           disabled={store.checking}
           aria-label={`Run conformance check${errors ? `, ${errors} errors` : ''}${warnings ? `, ${warnings} warnings` : ''}`}
         >

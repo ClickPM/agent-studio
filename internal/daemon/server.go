@@ -34,6 +34,9 @@ const Version = "0.1.0"
 const (
 	ModeLocal  = "local"
 	ModeRemote = "remote"
+
+	OpenBrowserAuto  = "auto"
+	OpenBrowserNever = "never"
 )
 
 // Browser is the complete rendering surface used by the daemon. Implementations
@@ -49,12 +52,14 @@ type Browser interface {
 type Config struct {
 	HomeDir         string
 	Addr            string
-	Mode            string        // "local" (default) | "remote"
-	PublicURL       string        // required in remote mode; auto-derived in local mode
-	ContentURL      string        // required in remote mode; auto-derived in local mode
-	MaxBlobBytes    int64         // maximum size of a single blob (default blobstore.DefaultMaxSize)
-	MaxRequestBytes int64         // maximum JSON request body bytes (default DefaultMaxRequestBytes)
-	IdleTimeout     time.Duration // optional clean idle exit duration (0 disables)
+	Mode            string             // "local" (default) | "remote"
+	OpenBrowser     string             // "auto" (default in local) | "never" (forced in remote)
+	Opener          func(string) error // optional browser opener override for tests
+	PublicURL       string             // required in remote mode; auto-derived in local mode
+	ContentURL      string             // required in remote mode; auto-derived in local mode
+	MaxBlobBytes    int64              // maximum size of a single blob (default blobstore.DefaultMaxSize)
+	MaxRequestBytes int64              // maximum JSON request body bytes (default DefaultMaxRequestBytes)
+	IdleTimeout     time.Duration      // optional clean idle exit duration (0 disables)
 	Now             func() time.Time
 	Browser         Browser
 	BrowserFactory  func(context.Context) (Browser, error)
@@ -118,6 +123,21 @@ func New(cfg Config) (*Server, error) {
 	}
 	if mode != ModeLocal && mode != ModeRemote {
 		return nil, fmt.Errorf("daemon: unsupported --mode %q (expected %q or %q)", cfg.Mode, ModeLocal, ModeRemote)
+	}
+
+	openBrowser := strings.ToLower(strings.TrimSpace(cfg.OpenBrowser))
+	if openBrowser == "" {
+		if mode == ModeRemote {
+			openBrowser = OpenBrowserNever
+		} else {
+			openBrowser = OpenBrowserAuto
+		}
+	}
+	if openBrowser != OpenBrowserAuto && openBrowser != OpenBrowserNever {
+		return nil, fmt.Errorf("daemon: unsupported --open-browser %q (expected %q or %q)", cfg.OpenBrowser, OpenBrowserAuto, OpenBrowserNever)
+	}
+	if mode == ModeRemote {
+		openBrowser = OpenBrowserNever
 	}
 
 	addr := strings.TrimSpace(cfg.Addr)
@@ -259,7 +279,14 @@ func New(cfg Config) (*Server, error) {
 		hub:             hub,
 		readyCh:         make(chan struct{}),
 	}
-	s.presenter = newPresenter(hub, authSvc, s.PublicOrigin)
+	s.presenter = newPresenter(presenterConfig{
+		hub:          hub,
+		auth:         authSvc,
+		publicOrigin: s.PublicOrigin,
+		mode:         mode,
+		openBrowser:  openBrowser,
+		opener:       cfg.Opener,
+	})
 	s.touchActivity()
 	vers.SetOnCommit(s.onVersionCommit)
 	s.httpServer = &http.Server{

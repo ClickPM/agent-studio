@@ -29,7 +29,7 @@ func executeCLI(t *testing.T, home, addr string, args ...string) (string, error)
 
 func startCLITestDaemon(t *testing.T, home string) (string, context.CancelFunc) {
 	t.Helper()
-	server, err := daemon.New(daemon.Config{HomeDir: home, Addr: "127.0.0.1:0"})
+	server, err := daemon.New(daemon.Config{HomeDir: home, Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func startCLITestDaemon(t *testing.T, home string) (string, context.CancelFunc) 
 }
 
 func TestWaitForListenAddrHandlesHostEphemeralPort(t *testing.T) {
-	server, err := daemon.New(daemon.Config{HomeDir: t.TempDir(), Addr: "127.0.0.1:0"})
+	server, err := daemon.New(daemon.Config{HomeDir: t.TempDir(), Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

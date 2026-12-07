@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildHelloMessage, buildStateMessage } from '../api/client';
+import { buildHelloMessage, buildStateMessage, studioClient } from '../api/client';
 import type { ArtifactRecord, ProjectRecord, VersionMetaRecord } from '../editors/types';
 import {
   buildArtifactUrl,
@@ -227,7 +227,6 @@ describe('WS protocol messages and live event handling', () => {
       activeProjectSlug: 'brand',
       projectArtifacts: [art],
       artifacts: [art],
-      artifactTitles: { [art.id]: art.title },
       activity: [],
       activeArtifactId: art.id,
       activeArtifact: art,
@@ -238,6 +237,7 @@ describe('WS protocol messages and live event handling', () => {
       contentExpiresAt: Date.now() + 10 * 60 * 60 * 1000,
       revision: 0,
       followAgent: true,
+      currentPath: '/a/art-1',
     });
   });
 
@@ -257,7 +257,7 @@ describe('WS protocol messages and live event handling', () => {
     });
   });
 
-  it('handles workbench.navigate in-app without accepting unsafe URLs', () => {
+  it('handles workbench.navigate in-app, respects followAgent, preserves query on same path, and rejects unsafe URLs', () => {
     const nav = vi.fn();
     setSocketNavigateHandler(nav);
 
@@ -268,7 +268,29 @@ describe('WS protocol messages and live event handling', () => {
     });
     expect(nav).toHaveBeenCalledWith('/a/art-2');
 
+    // Already on /a/art-1?panel=history -> do not navigate to /a/art-1 (keep query params).
     nav.mockClear();
+    useStudioStore.setState({ currentPath: '/a/art-1?panel=history&v=1', followAgent: true });
+    useStudioStore.getState().applySocketEvent({
+      type: 'workbench.navigate',
+      payload: { path: '/a/art-1', reason: 'publish' },
+      timestamp: Date.now(),
+    });
+    expect(nav).not.toHaveBeenCalled();
+
+    // Non-following tab ignores workbench.navigate.
+    nav.mockClear();
+    useStudioStore.setState({ currentPath: '/', followAgent: false });
+    useStudioStore.getState().applySocketEvent({
+      type: 'workbench.navigate',
+      payload: { path: '/a/art-2', reason: 'publish' },
+      timestamp: Date.now(),
+    });
+    expect(nav).not.toHaveBeenCalled();
+
+    // Unsafe URL is rejected even when following.
+    nav.mockClear();
+    useStudioStore.setState({ currentPath: '/', followAgent: true });
     useStudioStore.getState().applySocketEvent({
       type: 'workbench.navigate',
       payload: { path: '//evil.test/pwn' },
@@ -277,7 +299,7 @@ describe('WS protocol messages and live event handling', () => {
     expect(nav).not.toHaveBeenCalled();
   });
 
-  it('handles agent.activity, version.created, artifact.deleted, and artifact.restored live', () => {
+  it('handles agent.activity, version.created, artifact.deleted with server deletedAt, and artifact.restored live', () => {
     const v2 = makeVersion(2, 'local', 'pi 1', '2026-06-01T00:01:00Z', 'publish');
     useStudioStore.getState().applySocketEvent({
       type: 'version.created',
@@ -295,7 +317,7 @@ describe('WS protocol messages and live event handling', () => {
       projectId: 'proj-1',
       artifactId: 'art-1',
       actor: { actor: 'agent', tokenName: 'local', agentLabel: 'pi 1' },
-      payload: { action: 'publish', projectId: 'proj-1', artifactId: 'art-1', versionNumber: 2 },
+      payload: { action: 'publish', projectId: 'proj-1', artifactId: 'art-1', artifactTitle: 'Landing', versionNumber: 2 },
       timestamp: Date.now(),
     });
     expect(useStudioStore.getState().activity[0]).toMatchObject({
@@ -306,13 +328,14 @@ describe('WS protocol messages and live event handling', () => {
       versionNumber: 2,
     });
 
+    const serverDeletedAt = '2026-06-01T00:02:34.567Z';
     useStudioStore.getState().applySocketEvent({
       type: 'artifact.deleted',
       artifactId: 'art-1',
-      payload: { id: 'art-1' },
+      payload: { id: 'art-1', artifact: { ...art, deletedAt: serverDeletedAt } },
       timestamp: Date.now(),
     });
-    expect(useStudioStore.getState().projectArtifacts[0].deletedAt).toBeTruthy();
+    expect(useStudioStore.getState().projectArtifacts[0].deletedAt).toBe(serverDeletedAt);
 
     useStudioStore.getState().applySocketEvent({
       type: 'artifact.restored',
@@ -321,6 +344,43 @@ describe('WS protocol messages and live event handling', () => {
       timestamp: Date.now(),
     });
     expect(useStudioStore.getState().projectArtifacts[0].deletedAt).toBeUndefined();
+  });
+
+  it('uses server artifactTitle in refreshActivity and follows nextCursor across artifact pages', async () => {
+    const actSpy = vi.spyOn(studioClient, 'listActivity').mockResolvedValueOnce({
+      activity: [
+        {
+          id: 99,
+          ts: '2026-06-01T01:00:00Z',
+          actor: 'agent',
+          tokenName: 'local',
+          agentLabel: 'codex 7',
+          projectId: 'proj-1',
+          artifactId: 'older-art-500',
+          artifactTitle: 'Older Archived Page',
+          action: 'publish',
+          versionNumber: 4,
+        },
+      ],
+    });
+    useStudioStore.setState({ artifacts: [], projectArtifacts: [] });
+    await useStudioStore.getState().refreshActivity();
+    expect(useStudioStore.getState().activity[0].artifactTitle).toBe('Older Archived Page');
+    actSpy.mockRestore();
+
+    const page1: ArtifactRecord = { ...art, id: 'art-p1', title: 'Page 1' };
+    const page2: ArtifactRecord = { ...art, id: 'art-p2', title: 'Page 2' };
+    const listSpy = vi
+      .spyOn(studioClient, 'listArtifacts')
+      .mockResolvedValueOnce({ artifacts: [page1], nextCursor: 'cur-2' })
+      .mockResolvedValueOnce({ artifacts: [page2], nextCursor: null });
+
+    await useStudioStore.getState().refreshArtifacts();
+    expect(listSpy).toHaveBeenCalledTimes(2);
+    expect(listSpy).toHaveBeenNthCalledWith(1, { includeDeleted: false, limit: 200, cursor: undefined });
+    expect(listSpy).toHaveBeenNthCalledWith(2, { includeDeleted: false, limit: 200, cursor: 'cur-2' });
+    expect(useStudioStore.getState().artifacts.map((a) => a.id)).toEqual(['art-p1', 'art-p2']);
+    listSpy.mockRestore();
   });
 
   it('persists followAgent preference in localStorage', () => {

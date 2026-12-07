@@ -12,7 +12,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/agent-studio/studio/internal/auth"
 	"github.com/agent-studio/studio/internal/dc"
 	"github.com/agent-studio/studio/internal/exporters"
 	"github.com/agent-studio/studio/internal/registry"
@@ -501,8 +503,22 @@ func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
 		ArtifactTitle: deletedArt.Title,
 		Action:        "artifact.delete",
 	})
-	s.emit("artifact.deleted", id, map[string]any{"id": id})
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	s.hub.Broadcast(types.Event{
+		Type:       "artifact.deleted",
+		ProjectID:  deletedArt.ProjectID,
+		ArtifactID: deletedArt.ID,
+		Actor: &types.EventActor{
+			Actor:      principal.Actor,
+			TokenName:  principal.TokenName,
+			AgentLabel: principal.AgentLabel,
+		},
+		Payload: map[string]any{
+			"id":       deletedArt.ID,
+			"artifact": deletedArt,
+		},
+		Timestamp: time.Now().UnixMilli(),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "artifact": deletedArt})
 }
 
 func (s *Server) patchDC(w http.ResponseWriter, r *http.Request) {
@@ -637,9 +653,10 @@ func (s *Server) setData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Value       json.RawMessage `json:"value"`
-		BaseVersion *int            `json:"baseVersion"`
-		Message     string          `json:"message"`
+		Value          json.RawMessage `json:"value"`
+		BaseVersion    *int            `json:"baseVersion"`
+		Message        string          `json:"message"`
+		PreferEmbedded bool            `json:"preferEmbedded"`
 	}
 	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -672,7 +689,10 @@ func (s *Server) setData(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number})
+	preferEmbedded := body.PreferEmbedded || r.Header.Get("X-Studio-Prefer-Embedded") == "1"
+	reqPrincipal, _ := auth.PrincipalFromContext(r.Context())
+	presented := s.presenter.PresentArtifact(r.Context(), reqPrincipal, artifact.ProjectID, artifact.ID, "data", preferEmbedded, false)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number, "presented": presented})
 }
 
 func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
@@ -682,9 +702,10 @@ func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Patch       map[string]any `json:"patch"`
-		BaseVersion *int           `json:"baseVersion"`
-		Message     string         `json:"message"`
+		Patch          map[string]any `json:"patch"`
+		BaseVersion    *int           `json:"baseVersion"`
+		Message        string         `json:"message"`
+		PreferEmbedded bool           `json:"preferEmbedded"`
 	}
 	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -723,7 +744,10 @@ func (s *Server) patchData(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number})
+	preferEmbedded := body.PreferEmbedded || r.Header.Get("X-Studio-Prefer-Embedded") == "1"
+	reqPrincipal, _ := auth.PrincipalFromContext(r.Context())
+	presented := s.presenter.PresentArtifact(r.Context(), reqPrincipal, artifact.ProjectID, artifact.ID, "data", preferEmbedded, false)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number, "presented": presented})
 }
 
 func (s *Server) deleteData(w http.ResponseWriter, r *http.Request) {
@@ -738,8 +762,9 @@ func (s *Server) deleteData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		BaseVersion *int   `json:"baseVersion"`
-		Message     string `json:"message"`
+		BaseVersion    *int   `json:"baseVersion"`
+		Message        string `json:"message"`
+		PreferEmbedded bool   `json:"preferEmbedded"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := s.decodeJSON(r, &body); err != nil {
@@ -772,7 +797,10 @@ func (s *Server) deleteData(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number})
+	preferEmbedded := body.PreferEmbedded || r.Header.Get("X-Studio-Prefer-Embedded") == "1"
+	reqPrincipal, _ := auth.PrincipalFromContext(r.Context())
+	presented := s.presenter.PresentArtifact(r.Context(), reqPrincipal, artifact.ProjectID, artifact.ID, "data", preferEmbedded, false)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number, "presented": presented})
 }
 
 func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
@@ -782,9 +810,10 @@ func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Operations  *[]store.DataOperation `json:"operations"`
-		BaseVersion *int                   `json:"baseVersion"`
-		Message     string                 `json:"message"`
+		Operations     *[]store.DataOperation `json:"operations"`
+		BaseVersion    *int                   `json:"baseVersion"`
+		Message        string                 `json:"message"`
+		PreferEmbedded bool                   `json:"preferEmbedded"`
 	}
 	if err := s.decodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -832,7 +861,10 @@ func (s *Server) batchData(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number})
+	preferEmbedded := body.PreferEmbedded || r.Header.Get("X-Studio-Prefer-Embedded") == "1"
+	reqPrincipal, _ := auth.PrincipalFromContext(r.Context())
+	presented := s.presenter.PresentArtifact(r.Context(), reqPrincipal, artifact.ProjectID, artifact.ID, "data", preferEmbedded, false)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": res.Version.Number, "presented": presented})
 }
 
 func (s *Server) evalSheet(w http.ResponseWriter, r *http.Request) {

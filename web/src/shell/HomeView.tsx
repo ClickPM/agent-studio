@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Activity, FolderKanban, Plus } from 'lucide-react';
+import { isUnauthorizedError } from '../api/client';
 import { useStudioStore } from '../store/studioStore';
 import { GlobalStatusControls } from './GlobalStatusControls';
 import { Badge, Button, Field, Modal, Spinner, formatRelativeDate } from './ui';
@@ -21,8 +22,15 @@ export function HomeView({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    void store.refreshProjects().catch(() => undefined);
-    void store.refreshActivity().catch(() => undefined);
+    let cancelled = false;
+    void Promise.all([store.refreshProjects(), store.refreshActivity()]).catch((cause) => {
+      if (!cancelled && !isUnauthorizedError(cause)) {
+        store.setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
     // Refresh once on mount; live WS events update afterwards.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -134,7 +142,6 @@ export function HomeView({
                 {store.activity.map((entry) => {
                   const title =
                     entry.artifactTitle ||
-                    (entry.artifactId ? store.artifactTitles[entry.artifactId] : undefined) ||
                     (entry.projectId ? projectsById.get(entry.projectId) : undefined) ||
                     entry.action;
                   const identity = [entry.tokenName, entry.agentLabel].filter(Boolean).join(' · ');

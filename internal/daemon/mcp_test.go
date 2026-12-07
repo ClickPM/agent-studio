@@ -84,6 +84,7 @@ func startRealDaemonForMCP(t *testing.T, idle time.Duration) (*Server, string, s
 		Addr:        "127.0.0.1:0",
 		IdleTimeout: idle,
 		Browser:     newStubMCPBrowser(t),
+		Opener:      func(string) error { return nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -750,7 +751,7 @@ func TestMCPAgentLabelPrecedenceAndSessionID(t *testing.T) {
 func TestIdleTimeoutExitsCleanlyWithoutWSAndHoldsWithWS(t *testing.T) {
 	// Part 1: Without WS client, daemon exits cleanly after IdleTimeout and releases home lock.
 	home1 := t.TempDir()
-	srv1, err := New(Config{HomeDir: home1, Addr: "127.0.0.1:0", IdleTimeout: 250 * time.Millisecond})
+	srv1, err := New(Config{HomeDir: home1, Addr: "127.0.0.1:0", IdleTimeout: 250 * time.Millisecond, Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +783,7 @@ func TestIdleTimeoutExitsCleanlyWithoutWSAndHoldsWithWS(t *testing.T) {
 		t.Fatal("daemon with IdleTimeout=250ms did not exit after becoming idle")
 	}
 	// Verify home lock was released by immediately starting a second Server on home1.
-	srvCheck, err := New(Config{HomeDir: home1, Addr: "127.0.0.1:0"})
+	srvCheck, err := New(Config{HomeDir: home1, Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatalf("home lock was not released after idle exit: %v", err)
 	}
@@ -790,7 +791,7 @@ func TestIdleTimeoutExitsCleanlyWithoutWSAndHoldsWithWS(t *testing.T) {
 
 	// Part 2: With a connected WS client, daemon does NOT exit while connected, then exits once WS closes.
 	home2 := t.TempDir()
-	srv2, err := New(Config{HomeDir: home2, Addr: "127.0.0.1:0", IdleTimeout: 250 * time.Millisecond})
+	srv2, err := New(Config{HomeDir: home2, Addr: "127.0.0.1:0", IdleTimeout: 250 * time.Millisecond, Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

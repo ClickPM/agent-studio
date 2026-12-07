@@ -27,11 +27,13 @@ type WSClientState struct {
 	Visible       bool      `json:"visible"`
 	Focused       bool      `json:"focused"`
 	LastFocusedAt time.Time `json:"lastFocusedAt"`
+	seq           uint64
 }
 
 type eventHub struct {
 	mu      sync.RWMutex
 	clients map[*eventClient]*WSClientState
+	nextSeq uint64
 	now     func() time.Time
 	closed  bool
 }
@@ -55,7 +57,8 @@ func (h *eventHub) Add(client *eventClient) bool {
 	if h.closed {
 		return false
 	}
-	h.clients[client] = &WSClientState{}
+	h.nextSeq++
+	h.clients[client] = &WSClientState{seq: h.nextSeq}
 	return true
 }
 
@@ -154,6 +157,8 @@ func (h *eventHub) HandleClientMessage(client *eventClient, raw []byte) {
 		now := h.nowTime()
 		h.mu.Lock()
 		if st, ok := h.clients[client]; ok && st != nil {
+			h.nextSeq++
+			st.seq = h.nextSeq
 			st.ClientID = msg.ClientID
 			if msg.Follow != nil {
 				st.Follow = *msg.Follow
@@ -188,6 +193,8 @@ func (h *eventHub) HandleClientMessage(client *eventClient, raw []byte) {
 		now := h.nowTime()
 		h.mu.Lock()
 		if st, ok := h.clients[client]; ok && st != nil {
+			h.nextSeq++
+			st.seq = h.nextSeq
 			if msg.Follow != nil {
 				st.Follow = *msg.Follow
 			}
@@ -225,6 +232,93 @@ func (h *eventHub) enqueue(client *eventClient, payload []byte) {
 		default:
 		}
 	}
+}
+
+func stripPathQuery(raw string) string {
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		raw = raw[:i]
+	}
+	if len(raw) > 1 {
+		raw = strings.TrimRight(raw, "/")
+	}
+	return raw
+}
+
+// FollowingTarget describes the result of checking connected WS clients for
+// presenter rule 1 (§8).
+type FollowingTarget struct {
+	ClientCount    int
+	HasFollower    bool
+	AlreadyVisible bool
+	Sent           bool
+	TargetClientID string
+}
+
+func clientMoreRecentlyFocused(candidate, current *WSClientState) bool {
+	if current == nil {
+		return true
+	}
+	if !candidate.LastFocusedAt.Equal(current.LastFocusedAt) {
+		return candidate.LastFocusedAt.After(current.LastFocusedAt)
+	}
+	if candidate.Focused != current.Focused {
+		return candidate.Focused
+	}
+	if candidate.Visible != current.Visible {
+		return candidate.Visible
+	}
+	return candidate.seq > current.seq
+}
+
+// PresentToFollowing selects the most recently focused connected client with
+// follow=true. If its path (ignoring query string) already equals targetPath,
+// no navigate message is sent (preserving query state like ?panel=history).
+// Otherwise, a targeted workbench.navigate event is enqueued only to that client.
+func (h *eventHub) PresentToFollowing(targetPath, reason, projectID, artifactID string, actor *types.EventActor) FollowingTarget {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.closed || len(h.clients) == 0 {
+		return FollowingTarget{}
+	}
+	res := FollowingTarget{ClientCount: len(h.clients)}
+	var bestClient *eventClient
+	var bestState *WSClientState
+	for client, st := range h.clients {
+		if st == nil || !st.Follow {
+			continue
+		}
+		if clientMoreRecentlyFocused(st, bestState) {
+			bestClient = client
+			bestState = st
+		}
+	}
+	if bestClient == nil || bestState == nil {
+		return res
+	}
+	res.HasFollower = true
+	res.TargetClientID = bestState.ClientID
+	if stripPathQuery(bestState.Path) == stripPathQuery(targetPath) {
+		res.AlreadyVisible = true
+		return res
+	}
+	payload, err := marshalEvent(types.Event{
+		Type:       "workbench.navigate",
+		ProjectID:  projectID,
+		ArtifactID: artifactID,
+		Actor:      actor,
+		Payload: map[string]any{
+			"path":   targetPath,
+			"reason": reason,
+		},
+		Timestamp: h.nowTime().UnixMilli(),
+	})
+	if err != nil {
+		log.Printf("daemon: ws marshal workbench.navigate: %v", err)
+		return res
+	}
+	h.enqueue(bestClient, payload)
+	res.Sent = true
+	return res
 }
 
 func (h *eventHub) Broadcast(event types.Event) {

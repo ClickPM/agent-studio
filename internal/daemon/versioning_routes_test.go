@@ -419,7 +419,7 @@ func TestAllArtifactMutationRoutesCovered(t *testing.T) {
 
 func TestDaemonHomeLockRefusesSecondInstance(t *testing.T) {
 	home := t.TempDir()
-	first, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0"})
+	first, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestDaemonHomeLockRefusesSecondInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	second, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0"})
+	second, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
 	if err == nil {
 		_ = second.Close()
 		_ = first.Close()
@@ -448,7 +448,7 @@ func TestDaemonHomeLockRefusesSecondInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	// After release, a new daemon can acquire the lock.
-	third, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0"})
+	third, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatalf("daemon after release failed: %v", err)
 	}
@@ -532,7 +532,7 @@ func TestSanitizeAgentLabel(t *testing.T) {
 
 func TestDaemonStartupRepairsStaleWorkTree(t *testing.T) {
 	home := t.TempDir()
-	srv1, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0"})
+	srv1, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +565,7 @@ func TestDaemonStartupRepairsStaleWorkTree(t *testing.T) {
 	}
 
 	// Restart daemon -> startup repair rebuilds from HEAD.
-	srv2, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0"})
+	srv2, err := New(Config{HomeDir: home, Addr: "127.0.0.1:0", Opener: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
