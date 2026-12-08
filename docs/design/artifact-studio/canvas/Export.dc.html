@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>弹窗 · 导出</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.lbl{font-size:12px;font-weight:600;color:#424a58}
+.seg{border:0;padding:4px 11px;border-radius:6px;background:transparent;font-family:inherit;font-size:12px;font-weight:500;color:#424a58}
+</style>
+</helmet>
+<div style="width: 720px; height: 640px; box-sizing: border-box; padding: 40px 60px; display: flex; align-items: center; justify-content: center; background: #9a9da5; color: #151922; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+  <section role="dialog" aria-label="导出" style="width: 600px; box-sizing: border-box; padding: 22px 24px; border: 1px solid #e3e5ea; border-radius: 14px; background: #fff; box-shadow: 0 24px 60px rgba(21,25,34,.22); display: flex; flex-direction: column; gap: 18px">
+    <header style="display: flex; align-items: flex-start; gap: 12px">
+      <div style="flex: 1">
+        <h2 style="margin: 0; font-size: 17px; font-weight: 650">导出「Q4 复盘演示」</h2>
+        <p style="margin: 2px 0 0; color: #626a7a">由本地守护进程渲染真实文件，基于当前版本 v14。</p>
+      </div>
+      <button type="button" aria-label="关闭" style="width: 28px; height: 28px; border: 0; border-radius: 7px; background: #f0f1f4; display: grid; place-items: center; color: #424a58"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+    </header>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <span class="lbl">格式</span>
+      <div role="radiogroup" aria-label="导出格式" style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px">
+        <sc-for list="{{formats}}" as="f" hint-placeholder-count="5">
+          <button type="button" role="radio" aria-checked="{{f.on}}" style="padding: 10px 8px; border: 1px solid {{f.border}}; border-radius: 9px; background: {{f.bg}}; box-shadow: {{f.ring}}; font-family: inherit; color: #151922; display: flex; flex-direction: column; align-items: center; gap: 2px">
+            <strong style="font: 600 13px ui-monospace, Menlo, monospace">{{f.ext}}</strong>
+            <span style="font-size: 12px; color: #626a7a">{{f.desc}}</span>
+          </button>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap">
+      <div style="display: flex; flex-direction: column; gap: 6px"><span class="lbl">主题</span>
+        <div role="radiogroup" aria-label="主题" style="display: inline-flex; gap: 2px; padding: 2px; border: 1px solid #e3e5ea; border-radius: 8px">
+          <button type="button" class="seg" role="radio" aria-checked="true" style="background: #f0f1f4; color: #151922">浅色</button>
+          <button type="button" class="seg" role="radio" aria-checked="false">深色</button>
+        </div></div>
+      <label style="display: inline-flex; align-items: center; gap: 7px; height: 32px; font-size: 13px; color: #424a58"><input type="checkbox" checked style="width: 15px; height: 15px; margin: 0; accent-color: #3563e9">横向页面</label>    </div>
+
+    <div role="status" style="display: flex; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid #e3e5ea; border-radius: 9px; background: #fafafb">
+      <span style="width: 32px; height: 32px; flex: none; border-radius: 8px; background: #fdf1f1; color: #b02f2f; display: grid; place-items: center; font: 600 10px ui-monospace, Menlo, monospace">PDF</span>
+      <div style="flex: 1; min-width: 0">
+        <strong style="display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">q4-review-deck-v14.pdf</strong>
+        <span style="font-size: 12px; color: #626a7a">12 页 · 2.4 MB · 刚刚生成</span>
+      </div>
+      <a href="#" style="height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; padding: 0 11px; border: 1px solid #e3e5ea; border-radius: 7px; background: #fff; font-size: 12px; color: #151922; text-decoration: none">下载</a>
+    </div>
+
+    <footer style="display: flex; justify-content: flex-end; gap: 8px; padding-top: 14px; border-top: 1px solid #eef0f3">
+      <button type="button" style="height: 32px; padding: 0 14px; border: 1px solid #e3e5ea; border-radius: 7px; background: #fff; font-family: inherit; font-size: 13px; color: #151922">关闭</button>
+      <button type="button" style="height: 32px; padding: 0 14px; border: 0; border-radius: 7px; background: #3563e9; color: #fff; font-family: inherit; font-size: 13px; font-weight: 600">导出 PDF</button>
+    </footer>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":720,"height":640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    var list = [['PDF', '打印分发'], ['PPTX', 'PowerPoint'], ['HTML', '单文件网页'], ['PNG', '逐页图片'], ['ZIP', '源文件包']];
+    return {
+      formats: list.map(function (x) {
+        var on = x[0] === 'PDF';
+        return { ext: x[0], desc: x[1], on: on ? 'true' : 'false', border: on ? '#8eabf5' : '#e3e5ea', bg: on ? '#f5f8ff' : '#fff', ring: on ? '0 0 0 3px #e7ecfb' : 'none' };
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

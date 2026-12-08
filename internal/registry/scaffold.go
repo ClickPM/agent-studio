@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 // Scaffold creates a new artifact on disk. Existing files are never overwritten:
@@ -238,7 +238,7 @@ func designHTML(title string) string {
   <x-dc>
     <main class="canvas">
       <section class="hero" data-artboard="home">
-        <p class="eyebrow">Agent Studio</p>
+        <p class="eyebrow">Artifact Studio</p>
         <h1>{{ title }}</h1>
         <p class="lede">A clean starting point for your next idea.</p>
         <button type="button" data-goto="details">Get started</button>

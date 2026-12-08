@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/agent-studio/studio/internal/browser"
+	"github.com/artifact-studio/studio/internal/browser"
 )
 
 type controllerBrowser struct{ controller *browser.Controller }

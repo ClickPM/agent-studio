@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/agent-studio/studio/internal/registry"
-	"github.com/agent-studio/studio/internal/types"
-	"github.com/agent-studio/studio/skills"
+	"github.com/artifact-studio/studio/internal/registry"
+	"github.com/artifact-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/skills"
 	"github.com/spf13/cobra"
 )
 
@@ -59,7 +59,7 @@ func newTypesCommand(options *globalOptions) *cobra.Command {
 func newSkillCommand(options *globalOptions) *cobra.Command {
 	var target, directory string
 	command := &cobra.Command{
-		Use: "skill", Short: "Install the Agent Studio agent skill",
+		Use: "skill", Short: "Install the Artifact Studio agent skill",
 	}
 	install := &cobra.Command{
 		Use: "install", Short: "Install skills/studio/SKILL.md", Args: cobra.NoArgs,

@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/auth"
-	"github.com/agent-studio/studio/internal/browser"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/auth"
+	"github.com/artifact-studio/studio/internal/browser"
+	"github.com/artifact-studio/studio/internal/types"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 )

@@ -17,11 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/agent-studio/studio/internal/auth"
-	"github.com/agent-studio/studio/internal/conformance"
-	"github.com/agent-studio/studio/internal/store"
-	"github.com/agent-studio/studio/internal/types"
-	"github.com/agent-studio/studio/internal/versioning"
+	"github.com/artifact-studio/studio/internal/auth"
+	"github.com/artifact-studio/studio/internal/conformance"
+	"github.com/artifact-studio/studio/internal/store"
+	"github.com/artifact-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/versioning"
 	"github.com/go-chi/chi/v5"
 )
 

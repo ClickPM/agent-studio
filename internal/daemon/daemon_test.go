@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/browser"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/browser"
+	"github.com/artifact-studio/studio/internal/types"
 	"github.com/gorilla/websocket"
 	"github.com/xuri/excelize/v2"
 )
@@ -447,7 +447,7 @@ func TestDaemonFileConfinementSupportFallbackAndUI(t *testing.T) {
 	a.request(http.MethodGet, "/api/artifacts/"+design.ID+"/export/download?file=../studio.db", nil, http.StatusBadRequest)
 	a.request(http.MethodGet, "/api/not-a-route", nil, http.StatusNotFound)
 	ui := getBytes(t, a.http, "/a/"+design.ID, http.StatusOK)
-	if !bytes.Contains(ui, []byte("Agent Studio")) {
+	if !bytes.Contains(ui, []byte("Artifact Studio")) {
 		t.Fatalf("SPA fallback did not return a usable page: %s", ui)
 	}
 }

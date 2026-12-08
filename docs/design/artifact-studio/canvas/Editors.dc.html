@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Artifact Studio · 9 类编辑器</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#f4f4f6}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.ti{display:block;width:20px;height:20px;background:currentColor;-webkit-mask-position:center;-webkit-mask-size:contain;-webkit-mask-repeat:no-repeat;mask-position:center;mask-size:contain;mask-repeat:no-repeat}
+.ti-design{-webkit-mask-image:url(/_blob/1fc9e778ba21faf0bf336d9622b9624c);mask-image:url(/_blob/1fc9e778ba21faf0bf336d9622b9624c)}
+.ti-ds{-webkit-mask-image:url(/_blob/696ddb9ec34f45b4c144976addbbc2e5);mask-image:url(/_blob/696ddb9ec34f45b4c144976addbbc2e5)}
+.ti-slides{-webkit-mask-image:url(/_blob/c924fb7b87259020683904bb45cfe3a0);mask-image:url(/_blob/c924fb7b87259020683904bb45cfe3a0)}
+.ti-whiteboard{-webkit-mask-image:url(/_blob/89935225b34537856264b64061012950);mask-image:url(/_blob/89935225b34537856264b64061012950)}
+.ti-docs{-webkit-mask-image:url(/_blob/2f88586f37a1e7ca286cb44d88070b58);mask-image:url(/_blob/2f88586f37a1e7ca286cb44d88070b58)}
+.ti-sheets{-webkit-mask-image:url(/_blob/3e55f2bec8c644a4a810324b9633ba3e);mask-image:url(/_blob/3e55f2bec8c644a4a810324b9633ba3e)}
+.ti-data{-webkit-mask-image:url(/_blob/9ec4e842005e6dba6086845b4c728e3e);mask-image:url(/_blob/9ec4e842005e6dba6086845b4c728e3e)}
+.ti-motion{-webkit-mask-image:url(/_blob/b0d2a3ef4b15f1d388a12af7c41e4243);mask-image:url(/_blob/b0d2a3ef4b15f1d388a12af7c41e4243)}
+.ti-page{-webkit-mask-image:url(/_blob/d095be31937b826b66834dbe548ed561);mask-image:url(/_blob/d095be31937b826b66834dbe548ed561)}
+</style>
+</helmet>
+<div style="min-height: 1220px; box-sizing: border-box; padding: 40px 32px 56px; background: #f4f4f6; color: #151922; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+<div style="max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px">
+  <header style="padding-bottom: 16px; border-bottom: 1px solid #e3e5ea">
+    <h1 style="margin: 0; font-size: 24px; font-weight: 650">9 类编辑器 · 工具栏与面板</h1>
+    <p style="margin: 4px 0 0; color: #626a7a">每类产物在工作区中间区域有自己的编辑器。统一规则：工具栏用白底分组条，当前工具用强调浅底，右侧面板宽 320px，源码区一律等宽字体。下表按代码中实际存在的控件整理。</p>
+  </header>
+
+  <sc-for list="{{editors}}" as="e" hint-placeholder-count="9">
+    <section style="display: flex; flex-wrap: wrap; gap: 16px; padding: 14px 16px; border: 1px solid #e3e5ea; border-radius: 10px; background: #fff" aria-label="{{e.name}}">
+      <div style="flex: 0 0 250px; display: flex; gap: 10px">
+        <span style="width: 34px; height: 34px; flex: none; border-radius: 9px; background: {{e.tint}}; color: {{e.ink}}; display: grid; place-items: center"><span class="ti {{e.abbr}}"></span></span>
+        <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+          <strong style="font-size: 14px">{{e.name}}</strong>
+          <span class="mono" style="font-size: 11px; color: #424a58">{{e.file}}</span>
+          <span style="font-size: 12px; color: #626a7a">导出 <span class="mono">{{e.exports}}</span></span>
+        </div>
+      </div>
+      <div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 8px">
+        <div role="toolbar" aria-label="{{e.name}}工具栏" style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
+          <sc-for list="{{e.groups}}" as="g" hint-placeholder-count="2">
+            <div style="display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid #e3e5ea; border-radius: 8px; background: #fafafb">
+              <sc-for list="{{g}}" as="b" hint-placeholder-count="3">
+                <button type="button" style="height: 26px; padding: 0 9px; border: 0; border-radius: 6px; background: {{b.bg}}; color: {{b.fg}}; font-family: inherit; font-size: 12px; font-weight: 500; white-space: nowrap">{{b.label}}</button>
+              </sc-for>
+            </div>
+          </sc-for>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: #626a7a">
+          <span>面板</span>
+          <sc-for list="{{e.panels}}" as="p" hint-placeholder-count="3">
+            <span style="padding: 0 8px; border: 1px solid #e3e5ea; border-radius: 999px; color: #424a58">{{p}}</span>
+          </sc-for>
+        </div>
+      </div>
+    </section>
+  </sc-for>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1220}}'>
+class Component extends DCLogic {
+  renderVals() {
+    function g(list, onIndex) {
+      return list.map(function (label, i) {
+        var on = i === onIndex;
+        return { label: label, bg: on ? '#e7ecfb' : 'transparent', fg: on ? '#1f3f9e' : '#424a58' };
+      });
+    }
+    function e(name, abbr, tint, ink, file, exports, groups, panels) {
+      return { name: name, abbr: abbr, tint: tint, ink: ink, file: file, exports: exports, groups: groups, panels: panels };
+    }
+    return {
+      editors: [
+        e('设计稿', 'ti-design','#f4edff', '#6a3fc2', 'project/canvas.json', 'png · pdf · html · figma-html · zip',
+          [g(['画布', '原型播放'], 0), g(['添加画板']), g(['导出设计'])], ['属性检查器', '.dc.html 源码', 'data-props', '已安装设计系统']),
+        e('设计系统', 'ti-ds','#ecf8f1', '#1d8150', 'project/design-system.json', 'css · design-md · json · zip',
+          [g(['浅色令牌', '深色令牌'], 0), g(['从 URL 提取风格', '生成']), g(['下载 CSS'])], ['颜色', '字体', '间距与圆角', '组件预览']),
+        e('幻灯片', 'ti-slides','#fdf3e6', '#8a5a07', 'project/deck.json', 'pdf · pptx · html · png · zip',
+          [g(['16:9', '4:3'], 0), g(['复制本页', '删除本页']), g(['开始演示'])], ['页面缩略栏', '演讲备注', '.dc.html 源码', 'data-props']),
+        e('白板', 'ti-whiteboard','#fdf7d9', '#7a6200', 'db/board/meta.json', 'svg · png · zip',
+          [g(['选择', '平移', '矩形', '椭圆', '多边形', '直线', '箭头', '画笔', '便签', '文字', '画框', '评论'], 0), g(['撤销', '重做', '删除选中']), g(['适应画面', '导出 SVG'])], ['便签颜色', '视图控制']),
+        e('文档', 'ti-docs','#f1f2f5', '#424a58', 'doc/doc.json', 'md · html · docx · pdf · zip',
+          [g(['正文', '标题 1', '标题 2', '标题 3'], 0), g(['加粗', '高亮', '无序列表', '引用', '代码块']), g(['新建标签页'])], ['文档标签页', '建议与评论', '替换建议']),
+        e('表格', 'ti-sheets','#eaf6ef', '#1d6b45', 'sheet/sheet.json', 'xlsx · csv · zip',
+          [g(['公式栏']), g(['添加工作表', '导入 CSV']), g(['图表预览'])], ['工作表标签', '单元格引用']),
+        e('数据看板', 'ti-data','#eaf6fb', '#1f6a8a', 'db/dash/meta.json', 'json · html · pdf · zip',
+          [g(['当前数据集', '筛选行'], 0), g(['图表类型', 'X 轴', 'Y 轴']), g(['刷新数据', '运行检查'])], ['KPI 指标', '数据表', '数据源与溯源']),
+        e('动效', 'ti-motion','#fdeef4', '#a3305f', 'db/film/meta.json', 'mp4 · gif · html · zip',
+          [g(['跳到开头', '上一帧', '播放', '下一帧', '跳到结尾'], 2), g(['在舞台上评论'])], ['播放时间轴', '合成与场景设置', '场景源码']),
+        e('网页', 'ti-page','#eef3ff', '#2a55cf', '.artifact.json', 'html · png · pdf · zip',
+          [g(['桌面 1280', '移动 390', '全宽'], 0), g(['重新加载预览'])], ['HTML 源码', 'Manifest JSON'])
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -283,7 +283,7 @@ export function WhiteboardEditor({ artifact, comments, revision, api, readOnly =
     if (readOnly) return;
     if (patch.comments?.length) {
       for (const pin of patch.comments) {
-        const body = window.prompt('Comment', 'New note')?.trim() || 'New note';
+        const body = window.prompt('评论', '新评论')?.trim() || '新评论';
         try {
           await api.addComment(body, { x: pin.x, y: pin.y, summary: pin.selector });
           await store.refreshComments();
@@ -331,11 +331,11 @@ export function WhiteboardEditor({ artifact, comments, revision, api, readOnly =
   return (
     <div className="editor-layout whiteboard-editor">
       <div className="editor-canvas-region">
-        <div className="whiteboard-label"><span className="status-dot" /><strong>{boardName}</strong><span>{scene.vectors.length} objects</span></div>
+        <div className="whiteboard-label"><span className="status-dot" /><strong>{boardName}</strong><span>{scene.vectors.length} 个对象</span></div>
         {readOnly ? (
-          <div className="canvas-toolbar canvas-toolbar-readonly" role="toolbar" aria-label="View controls">
+          <div className="canvas-toolbar canvas-toolbar-readonly" role="toolbar" aria-label="视图控制">
             <div className="canvas-toolbar-group">
-              <IconButton label="Zoom to fit" onClick={() => viewportRef.current?.zoomToFit(64)}><Maximize size={17} aria-hidden="true" /></IconButton>
+              <IconButton label="适应画面" onClick={() => viewportRef.current?.zoomToFit(64)}><Maximize size={17} aria-hidden="true" /></IconButton>
             </div>
           </div>
         ) : (
@@ -347,16 +347,16 @@ export function WhiteboardEditor({ artifact, comments, revision, api, readOnly =
             onStickyColorChange={setStickyColor}
             actions={(
               <>
-                <IconButton label="Undo" onClick={() => void undo()} disabled={!historyRef.current.past.length}><Undo2 size={17} aria-hidden="true" /></IconButton>
-                <IconButton label="Redo" onClick={() => void redo()} disabled={!historyRef.current.future.length}><Redo2 size={17} aria-hidden="true" /></IconButton>
-                <IconButton label="Delete selected" onClick={() => void deleteSelected()} disabled={!selectedIds.length}><Trash2 size={16} aria-hidden="true" /></IconButton>
-                <IconButton label="Export SVG" onClick={() => void api.exportArtifact('svg').then((result) => { if (result.downloadUrl) window.location.href = result.downloadUrl; }).catch((cause: unknown) => setError(String(cause)))}><Download size={16} aria-hidden="true" /></IconButton>
+                <IconButton label="撤销" onClick={() => void undo()} disabled={!historyRef.current.past.length}><Undo2 size={17} aria-hidden="true" /></IconButton>
+                <IconButton label="重做" onClick={() => void redo()} disabled={!historyRef.current.future.length}><Redo2 size={17} aria-hidden="true" /></IconButton>
+                <IconButton label="删除选中" onClick={() => void deleteSelected()} disabled={!selectedIds.length}><Trash2 size={16} aria-hidden="true" /></IconButton>
+                <IconButton label="导出 SVG" onClick={() => void api.exportArtifact('svg').then((result) => { if (result.downloadUrl) window.location.href = result.downloadUrl; }).catch((cause: unknown) => setError(String(cause)))}><Download size={16} aria-hidden="true" /></IconButton>
               </>
             )}
           />
         )}
         <span className="history-counter" aria-hidden="true">{historyVersion}</span>
-        {loading ? <div className="canvas-loading"><Spinner label="Loading whiteboard" /></div> : null}
+        {loading ? <div className="canvas-loading"><Spinner label="正在加载白板" /></div> : null}
         {error ? <div className="canvas-error" role="alert">{error}</div> : null}
         <CanvasViewport
           ref={viewportRef}
@@ -368,12 +368,12 @@ export function WhiteboardEditor({ artifact, comments, revision, api, readOnly =
           onCommit={readOnly ? undefined : (patch) => { void commit(patch); }}
           onCommentClick={readOnly ? undefined : () => { store.setDrawer('comments', true); }}
         />
-        {!readOnly ? <div className="canvas-hint">Every gesture is committed to <code>db/board/items.json</code> · Double-click text to edit · Delete removes selection</div> : null}
+        {!readOnly ? <div className="canvas-hint">每次操作都会写入 <code>db/board/items.json</code> · 双击文字编辑 · Delete 删除选中</div> : null}
       </div>
       {!readOnly ? (
         <aside className="whiteboard-export-rail">
           <Button variant="secondary" size="sm" onClick={() => void api.exportArtifact('png').then((result) => { if (result.downloadUrl) window.location.href = result.downloadUrl; }).catch((cause: unknown) => setError(String(cause)))}>PNG</Button>
-          <Button variant="ghost" size="sm" className={cx(tool === 'select' && 'is-active')} onClick={() => setTool('select')}>Select</Button>
+          <Button variant="ghost" size="sm" className={cx(tool === 'select' && 'is-active')} onClick={() => setTool('select')}>选择</Button>
         </aside>
       ) : null}
     </div>

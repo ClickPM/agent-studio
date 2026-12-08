@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 // Share kinds supported by the shares table.

@@ -1,4 +1,4 @@
-// Package exporters implements the built-in artifact exporters for Agent Studio.
+// Package exporters implements the built-in artifact exporters for Artifact Studio.
 //
 // Exporters deliberately depend on small interfaces (rather than the browser
 // implementation) so they can be used by the daemon, CLI, and tests alike.
@@ -13,7 +13,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 // BrowserRenderer is the subset of the headless browser needed by exporters.

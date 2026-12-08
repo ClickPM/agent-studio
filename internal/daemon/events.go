@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agent-studio/studio/internal/types"
-	"github.com/agent-studio/studio/internal/versioning"
+	"github.com/artifact-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/versioning"
 	"github.com/gorilla/websocket"
 )
 

@@ -693,7 +693,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			name:        "studio_project",
-			description: "List, create, or update Agent Studio projects.",
+			description: "List, create, or update Artifact Studio projects.",
 			schema: `{
   "type": "object",
   "additionalProperties": false,

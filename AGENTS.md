@@ -1,4 +1,4 @@
-# Agent Studio
+# Artifact Studio
 
 Single-binary Go daemon + embedded React/PixiJS web workbench for 9 artifact types.
 

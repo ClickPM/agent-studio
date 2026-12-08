@@ -23,6 +23,7 @@ import { DocsEditor } from './editors/docs/DocsEditor';
 import { SheetsEditor } from './editors/sheets/SheetsEditor';
 import { DataEditor } from './editors/data/DataEditor';
 import { MotionEditor } from './editors/motion/MotionEditor';
+import { applyDocumentTheme } from './preferences';
 import { HomeView } from './shell/HomeView';
 import { ProjectView } from './shell/ProjectView';
 import { LoginView } from './shell/LoginView';
@@ -183,8 +184,7 @@ function WorkbenchApp({
   }, []);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('theme-light', store.theme === 'light');
-    document.documentElement.style.colorScheme = store.theme;
+    applyDocumentTheme(store.theme);
   }, [store.theme]);
 
   const routeId = route.kind === 'artifact' ? route.id : null;
@@ -318,8 +318,8 @@ function WorkbenchApp({
     if (isReadOnlyCanvas && readonlyLoading) {
       return (
         <main className="workspace-loading">
-          <Spinner label="Loading version preview" />
-          <span>Loading version v{canvasVersion}…</span>
+          <Spinner label="正在加载版本预览" />
+          <span>正在加载 v{canvasVersion}…</span>
         </main>
       );
     }
@@ -332,7 +332,7 @@ function WorkbenchApp({
         <div className="readonly-preview-stage">
           <iframe
             data-testid="canvas-frame"
-            title={`Version ${canvasVersion} preview`}
+            title={`v${canvasVersion} 预览`}
             src={viewUrl}
             sandbox={ARTIFACT_IFRAME_SANDBOX}
           />
@@ -365,8 +365,8 @@ function WorkbenchApp({
     return (
       <div className="app-shell">
         <main className="workspace-loading">
-          <Spinner label="Checking session" />
-          <span>Checking session…</span>
+          <Spinner label="正在检查登录状态" />
+          <span>正在检查登录状态…</span>
         </main>
       </div>
     );
@@ -376,6 +376,7 @@ function WorkbenchApp({
     return (
       <div className="app-shell">
         <HomeView
+          onOpenHome={() => navigate('/')}
           onOpenProject={(slug) => navigate(buildProjectUrl(slug))}
           onOpenArtifact={(id) => navigate(buildArtifactUrl(id))}
           onLogout={() => void handleLogout()}
@@ -389,7 +390,8 @@ function WorkbenchApp({
       <div className="app-shell">
         <ProjectView
           slug={route.slug}
-          onBack={() => navigate('/')}
+          onOpenHome={() => navigate('/')}
+          onOpenProject={(slug) => navigate(buildProjectUrl(slug))}
           onOpenArtifact={(id) => navigate(buildArtifactUrl(id))}
           onLogout={() => void handleLogout()}
         />
@@ -402,6 +404,7 @@ function WorkbenchApp({
   return (
     <div className="app-shell workspace-shell">
       <WorkspaceTopBar
+        onOpenHome={() => navigate('/')}
         onOpenProject={(slug) => navigate(buildProjectUrl(slug))}
         onToggleHistory={() =>
           navigate(
@@ -420,7 +423,7 @@ function WorkbenchApp({
       {isReadOnlyCanvas ? (
         <div data-testid="readonly-banner" className="readonly-banner" role="status">
           <span>
-            Viewing version <strong>v{canvasVersion}</strong> in read-only mode.
+            正在以只读方式查看 <strong>v{canvasVersion}</strong>。
           </span>
           <div className="readonly-banner-actions">
             <Button
@@ -428,10 +431,10 @@ function WorkbenchApp({
               size="sm"
               onClick={() => navigate(buildArtifactUrl(route.id, { panel: 'history', v: canvasVersion }))}
             >
-              Inspect in History
+              在版本历史中查看
             </Button>
             <Button variant="primary" size="sm" onClick={() => navigate(buildArtifactUrl(route.id))}>
-              Return to latest (v{store.activeArtifact?.currentVersion ?? displayedVersionNumber})
+              回到最新版本（v{store.activeArtifact?.currentVersion ?? displayedVersionNumber}）
             </Button>
           </div>
         </div>
@@ -440,22 +443,22 @@ function WorkbenchApp({
         <div className="inline-error workspace-inline-error" role="alert">
           <span>{store.error}</span>
           <Button variant="ghost" size="sm" onClick={() => store.setError(null)}>
-            Dismiss
+            关闭
           </Button>
         </div>
       ) : null}
       <div className="workspace-body">
         {store.loading ? (
           <main className="workspace-loading">
-            <Spinner label="Opening artifact" />
-            <span>Opening artifact…</span>
+            <Spinner label="正在打开产物" />
+            <span>正在打开产物…</span>
           </main>
         ) : store.error && !store.activeArtifact ? (
           <main className="workspace-error">
-            <h1>Couldn’t open this artifact</h1>
+            <h1>无法打开这个产物</h1>
             <p>{store.error}</p>
             <Button variant="primary" onClick={() => navigate('/')}>
-              Back to Projects
+              返回项目
             </Button>
           </main>
         ) : editorProps ? (

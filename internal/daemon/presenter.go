@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/agent-studio/studio/internal/auth"
-	"github.com/agent-studio/studio/internal/opener"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/auth"
+	"github.com/artifact-studio/studio/internal/opener"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 // Presented describes how the workbench/browser was notified for an artifact

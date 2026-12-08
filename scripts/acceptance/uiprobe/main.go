@@ -1,6 +1,6 @@
 // Command uiprobe drives a real headless Chromium through a JSON list of steps
 // for the platform-v2 acceptance scripts. It is test tooling owned by the
-// lead: it never imports Agent Studio packages and only observes the product
+// lead: it never imports Artifact Studio packages and only observes the product
 // through the browser.
 //
 // Usage: go run ./scripts/acceptance/uiprobe --browser <path> --profile <dir> --steps <file.json>

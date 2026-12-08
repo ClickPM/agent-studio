@@ -1,0 +1,16 @@
+{
+  "artifact": "https://claude.ai/artifact/M6VYxckVSgshwRuPsQzcVp",
+  "generator": "DMIT gateway · gpt-image-2.5, post-processed to transparent single-color masks",
+  "blobs": {
+    "67780a071c76067373aff4a5f8054648": "brand-mark.png",
+    "1fc9e778ba21faf0bf336d9622b9624c": "types/type-design.png",
+    "696ddb9ec34f45b4c144976addbbc2e5": "types/type-ds.png",
+    "c924fb7b87259020683904bb45cfe3a0": "types/type-slides.png",
+    "89935225b34537856264b64061012950": "types/type-whiteboard.png",
+    "2f88586f37a1e7ca286cb44d88070b58": "types/type-docs.png",
+    "3e55f2bec8c644a4a810324b9633ba3e": "types/type-sheets.png",
+    "9ec4e842005e6dba6086845b4c728e3e": "types/type-data.png",
+    "b0d2a3ef4b15f1d388a12af7c41e4243": "types/type-motion.png",
+    "d095be31937b826b66834dbe548ed561": "types/type-page.png"
+  }
+}

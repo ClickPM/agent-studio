@@ -173,7 +173,7 @@ acc_pass "a second daemon on the same home is refused"
 acc_stop_daemon
 
 # --- MCP/CLI never open studio.db; no local fallback creation ---
-if (cd "$ACC_ROOT" && go list -deps ./internal/mcp) | grep -qx 'github.com/agent-studio/studio/internal/store'; then
+if (cd "$ACC_ROOT" && go list -deps ./internal/mcp) | grep -qx 'github.com/artifact-studio/studio/internal/store'; then
   acc_fail "internal/mcp still depends on internal/store"
 fi
 OFF="$ACC_TMP/offline-home"

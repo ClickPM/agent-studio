@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agent-studio/studio/internal/dc"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/dc"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 const validSource = `π-prefix

@@ -861,9 +861,9 @@ export class CanvasController {
       case 'sticky':
         return { ...base, kind: 'sticky', width: 180, height: 140, content: '', paperColor: '#fde68a', textColor: '#78350f', fontSize: 16 };
       case 'text':
-        return { ...base, kind: 'text', width: 240, height: 40, content: 'Text', fontSize: 24, fontWeight: 500, color: '#111827' };
+        return { ...base, kind: 'text', width: 240, height: 40, content: '文字', fontSize: 24, fontWeight: 500, color: '#111827' };
       case 'frame':
-        return { ...base, kind: 'frame', width: 320, height: 240, title: 'Frame', children: [], fill: '#ffffff', stroke: '#94a3b8', strokeWidth: 1 };
+        return { ...base, kind: 'frame', width: 320, height: 240, title: '画框', children: [], fill: '#ffffff', stroke: '#94a3b8', strokeWidth: 1 };
       default:
         return null;
     }

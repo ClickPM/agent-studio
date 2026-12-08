@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/types"
 	"github.com/xuri/excelize/v2"
 )
 

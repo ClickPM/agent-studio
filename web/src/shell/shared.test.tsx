@@ -58,7 +58,7 @@ describe('SharedView', () => {
       await Promise.resolve();
     });
 
-    expect(container.textContent).toContain('This link is invalid or has been revoked.');
+    expect(container.textContent).toContain('这个分享链接已经过期或被分享者吊销。');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toBe('/api/share/revoked-token');
     expect(fetchMock.mock.calls[0][1]?.credentials).toBe('omit');

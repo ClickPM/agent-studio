@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agent-studio/studio/internal/conformance"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/conformance"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 func TestDesignRawColorsAndAllowlist(t *testing.T) {

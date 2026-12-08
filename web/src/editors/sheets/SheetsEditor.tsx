@@ -29,9 +29,9 @@ import {
   type WorkbookRecord,
 } from './utils';
 
-const buttonClass = 'inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface-2)] px-2.5 py-1.5 text-xs font-medium text-[var(--studio-ink)] hover:bg-[var(--studio-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-accent)]';
-const iconButtonClass = 'inline-flex h-8 w-8 items-center justify-center rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface-2)] text-[var(--studio-ink)] hover:bg-[var(--studio-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-accent)]';
-const inputClass = 'w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1.5 text-sm text-[var(--studio-ink)] outline-none focus:border-[var(--studio-accent)]';
+const buttonClass = 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--as-line)] bg-[var(--as-surface-2)] px-2.5 py-1.5 text-xs font-medium text-[var(--as-ink)] hover:bg-[var(--as-line)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--as-accent)]';
+const iconButtonClass = 'inline-flex h-8 w-8 items-center justify-center rounded-md border border-[var(--as-line)] bg-[var(--as-surface-2)] text-[var(--as-ink)] hover:bg-[var(--as-line)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--as-accent)]';
+const inputClass = 'w-full rounded-md border border-[var(--as-line)] bg-[var(--as-bg)] px-2.5 py-1.5 text-sm text-[var(--as-ink)] outline-none focus:border-[var(--as-accent)]';
 
 type Evaluation = Record<string, string[][]>;
 type SaveState = 'saved' | 'saving' | 'error';
@@ -42,7 +42,7 @@ function unwrapEvaluation(result: unknown): Evaluation {
 }
 
 function createSheet(index: number): SheetRecord {
-  return { id: `sheet-${Date.now()}-${index}`, name: `Sheet ${index}`, cells: {} };
+  return { id: `sheet-${Date.now()}-${index}`, name: `工作表 ${index}`, cells: {} };
 }
 
 function rawCellValue(sheet: SheetRecord, reference: string): string {
@@ -108,7 +108,7 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
         console.warn('Formula evaluation failed', evaluationError);
       }
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Unable to load workbook.');
+      setError(loadError instanceof Error ? loadError.message : '无法加载工作簿。');
     } finally {
       setLoading(false);
     }
@@ -181,7 +181,7 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
     setWorkbook(next);
     setEditingCell(null);
     void persist(next, sheet.id).catch((saveError) => {
-      setError(saveError instanceof Error ? saveError.message : 'Unable to save cell.');
+      setError(saveError instanceof Error ? saveError.message : '无法保存单元格。');
     });
   }, [persist]);
 
@@ -207,7 +207,7 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
       const next = { ...current, activeSheet: current.sheets.find((sheet) => sheet.id === sheetId)?.name ?? current.activeSheet };
       workbookRef.current = next;
       setWorkbook(next);
-      void persist(next, sheetId).catch((saveError) => setError(saveError instanceof Error ? saveError.message : 'Unable to switch sheet.'));
+      void persist(next, sheetId).catch((saveError) => setError(saveError instanceof Error ? saveError.message : '无法切换工作表。'));
     }
   };
 
@@ -221,7 +221,7 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
     activeSheetIdRef.current = sheet.id;
     setActiveSheetId(sheet.id);
     setSelectedCell('A1');
-    void persist(next, sheet.id).catch((saveError) => setError(saveError instanceof Error ? saveError.message : 'Unable to add sheet.'));
+    void persist(next, sheet.id).catch((saveError) => setError(saveError instanceof Error ? saveError.message : '无法添加工作表。'));
   };
 
   const importCSV = async () => {
@@ -233,7 +233,7 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
       setImportText('');
       await load(importName.trim() || 'Imported');
     } catch (importError) {
-      setError(importError instanceof Error ? importError.message : 'CSV import failed.');
+      setError(importError instanceof Error ? importError.message : 'CSV 导入失败。');
     }
   };
 
@@ -244,7 +244,7 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
       setCommentBody('');
       setShowComment(false);
     } catch (commentError) {
-      setError(commentError instanceof Error ? commentError.message : 'Unable to add comment.');
+      setError(commentError instanceof Error ? commentError.message : '无法添加评论。');
     }
   };
 
@@ -261,48 +261,48 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
   };
 
   if (loading && !workbook) {
-    return <div className="flex h-full items-center justify-center text-sm text-[var(--studio-ink-muted)]">Loading workbook…</div>;
+    return <div className="flex h-full items-center justify-center text-sm text-[var(--as-muted)]">正在加载工作簿…</div>;
   }
 
   if (!workbook || !activeSheet) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-        <AlertCircle className="h-7 w-7 text-[var(--studio-ink-muted)]" />
-        <p className="text-sm text-[var(--studio-ink-muted)]">{error || 'This workbook is empty.'}</p>
-        <button type="button" className={buttonClass} onClick={() => void load()}>Retry</button>
+        <AlertCircle className="h-7 w-7 text-[var(--as-muted)]" />
+        <p className="text-sm text-[var(--as-muted)]">{error || '这个工作簿是空的。'}</p>
+        <button type="button" className={buttonClass} onClick={() => void load()}>重试</button>
       </div>
     );
   }
 
   return (
-    <section className="relative flex h-full min-h-0 w-full flex-col bg-[var(--studio-bg)] text-[var(--studio-ink)]" aria-label={`${artifact.title} spreadsheet editor`}>
-      <header className="flex flex-wrap items-center gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-2">
+    <section className="relative flex h-full min-h-0 w-full flex-col bg-[var(--as-bg)] text-[var(--as-ink)]" aria-label={`${artifact.title} 表格编辑器`}>
+      <header className="flex flex-wrap items-center gap-2 border-b border-[var(--as-line)] bg-[var(--as-surface)] px-3 py-2">
         <div className="mr-2 flex items-center gap-2 text-sm font-semibold">
-          <FileSpreadsheet className="h-4 w-4 text-[var(--studio-accent)]" />
+          <FileSpreadsheet className="h-4 w-4 text-[var(--as-accent)]" />
           <span className="max-w-56 truncate">{workbook.name || artifact.title}</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <button type="button" className={buttonClass} onClick={() => setShowImport(true)}><Upload className="h-3.5 w-3.5" />CSV import</button>
-          <button type="button" className={buttonClass} onClick={() => setShowChart(true)}><BarChart3 className="h-3.5 w-3.5" />Chart</button>
-          <button type="button" className={buttonClass} onClick={() => setShowComment(true)}><MessageSquare className="h-3.5 w-3.5" />Comment on {selectedCell}</button>
+          <button type="button" className={buttonClass} onClick={() => setShowImport(true)}><Upload className="h-3.5 w-3.5" />导入 CSV</button>
+          <button type="button" className={buttonClass} onClick={() => setShowChart(true)}><BarChart3 className="h-3.5 w-3.5" />图表预览</button>
+          <button type="button" className={buttonClass} onClick={() => setShowComment(true)}><MessageSquare className="h-3.5 w-3.5" />评论 {selectedCell}</button>
         </div>
         <div className="ml-auto flex items-center gap-1.5">
-          <span className={`mr-1 inline-flex items-center gap-1 text-[11px] ${saveState === 'error' ? 'text-red-400' : 'text-[var(--studio-ink-muted)]'}`} role="status">
-            {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : <><CheckCircle2 className="h-3 w-3" />Saved</>}
+          <span className={`mr-1 inline-flex items-center gap-1 text-[11px] ${saveState === 'error' ? 'text-[var(--as-err)]' : 'text-[var(--as-muted)]'}`} role="status">
+            {saveState === 'saving' ? '正在保存…' : saveState === 'error' ? '保存失败' : <><CheckCircle2 className="h-3 w-3" />已保存</>}
           </span>
           <button type="button" className={buttonClass} onClick={() => onOpenExport('xlsx')}><Download className="h-3.5 w-3.5" />XLSX</button>
           <button type="button" className={buttonClass} onClick={() => onOpenExport('csv')}><Download className="h-3.5 w-3.5" />CSV</button>
         </div>
       </header>
 
-      {error && <div className="border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">{error}</div>}
+      {error && <div className="border-b border-[var(--as-line)] bg-[var(--as-err-soft)] px-3 py-2 text-xs text-[var(--as-err)]">{error}</div>}
 
-      <div className="flex items-center gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5">
-        <span className="flex h-8 w-12 shrink-0 items-center justify-center rounded border border-[var(--studio-border)] bg-[var(--studio-surface-2)] font-mono text-xs text-[var(--studio-ink-muted)]">{selectedCell}</span>
-        <span className="font-serif text-lg italic text-[var(--studio-ink-muted)]">fx</span>
+      <div className="flex items-center gap-2 border-b border-[var(--as-line)] bg-[var(--as-surface)] px-3 py-1.5">
+        <span className="flex h-8 w-12 shrink-0 items-center justify-center rounded border border-[var(--as-line)] bg-[var(--as-surface-2)] font-mono text-xs text-[var(--as-muted)]">{selectedCell}</span>
+        <span className="font-serif text-lg italic text-[var(--as-muted)]">fx</span>
         <input
           className={`${inputClass} font-mono`}
-          aria-label="Formula bar"
+          aria-label="公式栏"
           value={formulaDraft}
           onChange={(event) => setFormulaDraft(event.target.value)}
           onBlur={() => commitCell(selectedCell, formulaDraft)}
@@ -318,17 +318,17 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
             }
           }}
         />
-        <button type="button" className={buttonClass} onClick={() => setDimensions((current) => ({ ...current, rows: current.rows + 1 }))}><Rows3 className="h-3.5 w-3.5" />Add row</button>
-        <button type="button" className={buttonClass} onClick={() => setDimensions((current) => ({ ...current, columns: current.columns + 1 }))}><Columns3 className="h-3.5 w-3.5" />Add column</button>
+        <button type="button" className={buttonClass} onClick={() => setDimensions((current) => ({ ...current, rows: current.rows + 1 }))}><Rows3 className="h-3.5 w-3.5" />添加行</button>
+        <button type="button" className={buttonClass} onClick={() => setDimensions((current) => ({ ...current, columns: current.columns + 1 }))}><Columns3 className="h-3.5 w-3.5" />添加列</button>
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="border-separate border-spacing-0 text-xs" role="grid" aria-label={`${activeSheet.name} cells`}>
+        <table className="border-separate border-spacing-0 text-xs" role="grid" aria-label={`${activeSheet.name} 单元格`}>
           <thead>
             <tr>
-              <th className="sticky left-0 top-0 z-20 h-8 w-12 border border-[var(--studio-border)] bg-[var(--studio-surface-2)]" />
+              <th className="sticky left-0 top-0 z-20 h-8 w-12 border border-[var(--as-line)] bg-[var(--as-surface-2)]" />
               {Array.from({ length: dimensions.columns }, (_, index) => (
-                <th key={index} className={`sticky top-0 z-10 h-8 min-w-24 border border-[var(--studio-border)] px-2 text-center font-medium ${columnName(index + 1) === selectedCell.replace(/\d+$/, '') ? 'bg-[var(--studio-accent)] text-white' : 'bg-[var(--studio-surface-2)] text-[var(--studio-ink-muted)]'}`}>
+                <th key={index} className={`sticky top-0 z-10 h-8 min-w-24 border border-[var(--as-line)] px-2 text-center font-medium ${columnName(index + 1) === selectedCell.replace(/\d+$/, '') ? 'bg-[var(--as-accent)] text-[var(--as-on-accent)]' : 'bg-[var(--as-surface-2)] text-[var(--as-muted)]'}`}>
                   {columnName(index + 1)}
                 </th>
               ))}
@@ -339,18 +339,18 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
               const row = rowIndex + 1;
               return (
                 <tr key={row}>
-                  <th className={`sticky left-0 z-10 h-8 min-w-12 border border-[var(--studio-border)] px-1 text-center font-normal ${String(row) === selectedCell.replace(/^[A-Z]+/, '') ? 'bg-[var(--studio-accent)] text-white' : 'bg-[var(--studio-surface-2)] text-[var(--studio-ink-muted)]'}`}>{row}</th>
+                  <th className={`sticky left-0 z-10 h-8 min-w-12 border border-[var(--as-line)] px-1 text-center font-normal ${String(row) === selectedCell.replace(/^[A-Z]+/, '') ? 'bg-[var(--as-accent)] text-[var(--as-on-accent)]' : 'bg-[var(--as-surface-2)] text-[var(--as-muted)]'}`}>{row}</th>
                   {Array.from({ length: dimensions.columns }, (_, columnIndex) => {
                     const reference = formatCellRef(row, columnIndex + 1);
                     const selected = reference === selectedCell;
                     const commentCount = comments.filter((comment) => comment.anchor?.cellRef === reference).length;
                     return (
-                      <td key={reference} className={`relative h-8 min-w-24 border border-[var(--studio-border)] p-0 ${selected ? 'bg-[color-mix(in_srgb,var(--studio-accent)_12%,transparent)]' : 'bg-[var(--studio-surface)]'}`}>
+                      <td key={reference} className={`relative h-8 min-w-24 border border-[var(--as-line)] p-0 ${selected ? 'bg-[color-mix(in_srgb,var(--as-accent)_12%,transparent)]' : 'bg-[var(--as-surface)]'}`}>
                         {editingCell === reference ? (
                           <input
                             autoFocus
-                            className="absolute inset-0 z-10 border-2 border-[var(--studio-accent)] bg-[var(--studio-bg)] px-2 font-mono text-xs text-[var(--studio-ink)] outline-none"
-                            aria-label={`Edit ${reference}`}
+                            className="absolute inset-0 z-10 border-2 border-[var(--as-accent)] bg-[var(--as-bg)] px-2 font-mono text-xs text-[var(--as-ink)] outline-none"
+                            aria-label={`编辑 ${reference}`}
                             value={cellDraft}
                             onChange={(event) => setCellDraft(event.target.value)}
                             onBlur={() => commitCell(reference, cellDraft)}
@@ -374,8 +374,8 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
                             type="button"
                             role="gridcell"
                             aria-selected={selected}
-                            aria-label={`${reference}: ${displayedValue(reference) || 'empty'}`}
-                            className="relative flex h-8 w-full items-center gap-1 overflow-hidden px-2 text-left hover:bg-[var(--studio-surface-2)] focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)]"
+                            aria-label={`${reference}: ${displayedValue(reference) || '空'}`}
+                            className="relative flex h-8 w-full items-center gap-1 overflow-hidden px-2 text-left hover:bg-[var(--as-surface-2)] focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--as-accent)]"
                             onClick={() => setSelectedCell(reference)}
                             onDoubleClick={() => {
                               setSelectedCell(reference);
@@ -394,8 +394,8 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
                               }
                             }}
                           >
-                            <span className={`truncate ${isFormulaCell(activeSheet.cells[reference]) ? 'font-mono text-[var(--studio-accent)]' : ''}`}>{displayedValue(reference)}</span>
-                            {commentCount > 0 && <span className="ml-auto rounded-full bg-[var(--studio-accent)] px-1.5 text-[10px] font-semibold text-white">{commentCount}</span>}
+                            <span className={`truncate ${isFormulaCell(activeSheet.cells[reference]) ? 'font-mono text-[var(--as-accent)]' : ''}`}>{displayedValue(reference)}</span>
+                            {commentCount > 0 && <span className="ml-auto rounded-full bg-[var(--as-accent)] px-1.5 text-[10px] font-semibold text-[var(--as-on-accent)]">{commentCount}</span>}
                           </button>
                         )}
                       </td>
@@ -408,32 +408,32 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
         </table>
       </div>
 
-      <footer className="flex items-center gap-1 overflow-x-auto border-t border-[var(--studio-border)] bg-[var(--studio-surface)] px-2 py-1.5">
+      <footer className="flex items-center gap-1 overflow-x-auto border-t border-[var(--as-line)] bg-[var(--as-surface)] px-2 py-1.5">
         {workbook.sheets.map((sheet) => (
           <button
             type="button"
             key={sheet.id}
-            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium ${sheet.id === activeSheet.id ? 'bg-[var(--studio-accent)] text-white' : 'text-[var(--studio-ink-muted)] hover:bg-[var(--studio-surface-2)] hover:text-[var(--studio-ink)]'}`}
+            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium ${sheet.id === activeSheet.id ? 'bg-[var(--as-accent)] text-[var(--as-on-accent)]' : 'text-[var(--as-muted)] hover:bg-[var(--as-surface-2)] hover:text-[var(--as-ink)]'}`}
             onClick={() => switchSheet(sheet.id)}
           >
             {sheet.name}
           </button>
         ))}
-        <button type="button" className={iconButtonClass} aria-label="Add sheet" onClick={addSheet}><Plus className="h-4 w-4" /></button>
-        <span className="ml-auto whitespace-nowrap px-2 text-[11px] text-[var(--studio-ink-muted)]">{dimensions.rows} rows × {dimensions.columns} columns</span>
+        <button type="button" className={iconButtonClass} aria-label="添加工作表" onClick={addSheet}><Plus className="h-4 w-4" /></button>
+        <span className="ml-auto whitespace-nowrap px-2 text-[11px] text-[var(--as-muted)]">{dimensions.rows} 行 × {dimensions.columns} 列</span>
       </footer>
 
       {showChart && <SheetChart workbook={workbook} sheet={activeSheet} evaluated={evaluated} theme={theme} onClose={() => setShowChart(false)} />}
 
       {showImport && (
-        <Modal title="Import CSV" onClose={() => setShowImport(false)}>
-          <label className="mb-1 block text-xs font-medium text-[var(--studio-ink-muted)]">Sheet name</label>
+        <Modal title="导入 CSV" onClose={() => setShowImport(false)}>
+          <label className="mb-1 block text-xs font-medium text-[var(--as-muted)]">工作表名称</label>
           <input className={`${inputClass} mb-3`} value={importName} onChange={(event) => setImportName(event.target.value)} />
-          <label className="mb-1 block text-xs font-medium text-[var(--studio-ink-muted)]">CSV content</label>
+          <label className="mb-1 block text-xs font-medium text-[var(--as-muted)]">CSV 内容</label>
           <textarea className={`${inputClass} h-48 resize-y font-mono`} value={importText} onChange={(event) => setImportText(event.target.value)} placeholder={'name,value\nAlpha,42'} />
           <div className="mt-3 flex items-center justify-between gap-3">
             <label className={buttonClass + ' cursor-pointer'}>
-              <Upload className="h-3.5 w-3.5" />Choose file
+              <Upload className="h-3.5 w-3.5" />选择文件
               <input type="file" accept=".csv,text/csv" className="hidden" onChange={async (event) => {
                 const file = event.target.files?.[0];
                 if (file) {
@@ -443,19 +443,19 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
               }} />
             </label>
             <div className="flex gap-2">
-              <button type="button" className={buttonClass} onClick={() => setShowImport(false)}>Cancel</button>
-              <button type="button" className={buttonClass + ' border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white'} disabled={!importText.trim()} onClick={() => void importCSV()}>Import</button>
+              <button type="button" className={buttonClass} onClick={() => setShowImport(false)}>取消</button>
+              <button type="button" className={buttonClass + ' border-[var(--as-accent)]! bg-[var(--as-accent)]! text-[var(--as-on-accent)]! hover:opacity-90'} disabled={!importText.trim()} onClick={() => void importCSV()}>导入</button>
             </div>
           </div>
         </Modal>
       )}
 
       {showComment && (
-        <Modal title={`Comment on ${selectedCell}`} onClose={() => setShowComment(false)}>
-          <textarea autoFocus className={`${inputClass} h-32 resize-y`} value={commentBody} onChange={(event) => setCommentBody(event.target.value)} placeholder="What should change in this cell?" />
+        <Modal title={`评论 ${selectedCell}`} onClose={() => setShowComment(false)}>
+          <textarea autoFocus className={`${inputClass} h-32 resize-y`} value={commentBody} onChange={(event) => setCommentBody(event.target.value)} placeholder="这个单元格需要怎么改？" />
           <div className="mt-3 flex justify-end gap-2">
-            <button type="button" className={buttonClass} onClick={() => setShowComment(false)}>Cancel</button>
-            <button type="button" className={buttonClass + ' border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white'} disabled={!commentBody.trim()} onClick={() => void addComment()}>Add comment</button>
+            <button type="button" className={buttonClass} onClick={() => setShowComment(false)}>取消</button>
+            <button type="button" className={buttonClass + ' border-[var(--as-accent)]! bg-[var(--as-accent)]! text-[var(--as-on-accent)]! hover:opacity-90'} disabled={!commentBody.trim()} onClick={() => void addComment()}>添加评论</button>
           </div>
         </Modal>
       )}
@@ -465,11 +465,11 @@ export function SheetsEditor({ artifact, comments, revision, theme, api, onOpenE
 
 function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/55 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="w-full max-w-lg rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface)] p-4 shadow-2xl" role="dialog" aria-modal="true" aria-label={title}>
+    <div className="absolute inset-0 z-50 flex items-center justify-center bg-[var(--as-backdrop)] p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="w-full max-w-lg rounded-xl border border-[var(--as-line)] bg-[var(--as-surface)] p-4 shadow-2xl" role="dialog" aria-modal="true" aria-label={title}>
         <header className="mb-3 flex items-center justify-between">
           <h2 className="text-sm font-semibold">{title}</h2>
-          <button type="button" className={iconButtonClass} aria-label="Close dialog" onClick={onClose}><X className="h-4 w-4" /></button>
+          <button type="button" className={iconButtonClass} aria-label="关闭" onClick={onClose}><X className="h-4 w-4" /></button>
         </header>
         {children}
       </section>
@@ -528,38 +528,38 @@ function SheetChart({ workbook, sheet, evaluated, theme, onClose }: { workbook: 
   }, []);
 
   useEffect(() => {
-    const ink = theme === 'dark' ? '#ededed' : '#111114';
-    const muted = theme === 'dark' ? '#9e9ea8' : '#5b5b66';
+    const ink = theme === 'dark' ? '#eef1f7' : '#151922';
+    const muted = theme === 'dark' ? '#8a93a3' : '#626a7a';
     chart.current?.setOption({
       animation: false,
-      color: ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#06b6d4'],
+      color: theme === 'dark' ? ['#5b8cff', '#34c77b', '#e5a93c', '#ef5d5d', '#4fb3d9'] : ['#3563e9', '#1d8150', '#b7791f', '#c03535', '#1f6a8a'],
       textStyle: { color: ink, fontFamily: 'Inter, ui-sans-serif, system-ui, sans-serif' },
-      tooltip: { trigger: 'axis', backgroundColor: theme === 'dark' ? '#18181c' : '#ffffff', textStyle: { color: ink }, borderColor: theme === 'dark' ? '#33333a' : '#d4d4d8' },
+      tooltip: { trigger: 'axis', backgroundColor: theme === 'dark' ? '#171a21' : '#ffffff', textStyle: { color: ink }, borderColor: theme === 'dark' ? '#363c48' : '#cfd3db' },
       legend: { top: 0, textStyle: { color: muted } },
       grid: { left: 48, right: 20, top: 42, bottom: 54, containLabel: true },
       xAxis: { type: 'category', data: data.labels, axisLabel: { color: muted }, axisLine: { lineStyle: { color: muted } } },
-      yAxis: { type: 'value', axisLabel: { color: muted }, splitLine: { lineStyle: { color: theme === 'dark' ? '#27272d' : '#e4e4e7' } } },
+      yAxis: { type: 'value', axisLabel: { color: muted }, splitLine: { lineStyle: { color: theme === 'dark' ? '#262a33' : '#eef0f4' } } },
       series: data.series.map((entry) => ({ name: entry.name, type, data: entry.values, ...(type === 'line' ? { smooth: true, symbolSize: 5 } : {}) })),
     } satisfies echarts.EChartsOption, true);
   }, [data, theme, type]);
 
   return (
-    <aside className="absolute inset-y-0 right-0 z-40 flex w-[min(560px,92vw)] flex-col border-l border-[var(--studio-border)] bg-[var(--studio-surface)] shadow-2xl" aria-label="Chart preview">
-      <header className="flex items-center gap-2 border-b border-[var(--studio-border)] px-4 py-3">
-        <BarChart3 className="h-4 w-4 text-[var(--studio-accent)]" />
-        <h2 className="text-sm font-semibold">Chart preview</h2>
+    <aside className="absolute inset-y-0 right-0 z-40 flex w-[min(560px,92vw)] flex-col border-l border-[var(--as-line)] bg-[var(--as-surface)] shadow-2xl" aria-label="图表预览">
+      <header className="flex items-center gap-2 border-b border-[var(--as-line)] px-4 py-3">
+        <BarChart3 className="h-4 w-4 text-[var(--as-accent)]" />
+        <h2 className="text-sm font-semibold">图表预览</h2>
         <div className="ml-auto flex gap-1">
-          {(['bar', 'line'] as const).map((entry) => <button type="button" key={entry} className={`${buttonClass} capitalize ${type === entry ? 'border-[var(--studio-accent)] text-[var(--studio-accent)]' : ''}`} onClick={() => setType(entry)}>{entry}</button>)}
-          <button type="button" className={iconButtonClass} aria-label="Close chart preview" onClick={onClose}><X className="h-4 w-4" /></button>
+          {(['bar', 'line'] as const).map((entry) => <button type="button" key={entry} className={`${buttonClass} capitalize ${type === entry ? 'border-[var(--as-accent-line)]! bg-[var(--as-accent-soft)]! text-[var(--as-accent)]!' : ''}`} onClick={() => setType(entry)}>{entry === 'bar' ? '柱状图' : '折线图'}</button>)}
+          <button type="button" className={iconButtonClass} aria-label="关闭图表预览" onClick={onClose}><X className="h-4 w-4" /></button>
         </div>
       </header>
-      <div className="border-b border-[var(--studio-border)] px-4 py-2 text-xs text-[var(--studio-ink-muted)]">
-        {workbook.name} · {sheet.name} · {data.series.length} numeric column{data.series.length === 1 ? '' : 's'}
+      <div className="border-b border-[var(--as-line)] px-4 py-2 text-xs text-[var(--as-muted)]">
+        {workbook.name} · {sheet.name} · {data.series.length} 个数值列
       </div>
       <div className="min-h-0 flex-1 p-3">
         <div className="relative h-[360px] w-full">
           <div ref={container} className="h-full w-full" />
-          {data.series.length === 0 && <div className="absolute inset-0 flex items-center justify-center text-center text-sm text-[var(--studio-ink-muted)]">Add a label column and at least one numeric column to chart this sheet.</div>}
+          {data.series.length === 0 && <div className="absolute inset-0 flex items-center justify-center text-center text-sm text-[var(--as-muted)]">至少需要一个标签列和一个数值列才能生成图表。</div>}
         </div>
       </div>
     </aside>

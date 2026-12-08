@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agent-studio/studio/internal/auth"
-	"github.com/agent-studio/studio/internal/versioning"
+	"github.com/artifact-studio/studio/internal/auth"
+	"github.com/artifact-studio/studio/internal/versioning"
 )
 
 var headOpenTagPattern = regexp.MustCompile(`(?i)<head(?:\s[^>]*)?>`)

@@ -23,6 +23,7 @@ import type {
   VersionMetaRecord,
 } from '../editors/types';
 import { sanitizeNextPath } from '../router';
+import { applyDocumentTheme, readPreference, writePreference } from '../preferences';
 
 export type DrawerName = 'comments' | 'check' | 'export';
 export type ThemeMode = 'dark' | 'light';
@@ -112,7 +113,6 @@ let socketConnection: StudioSocketConnection | null = null;
 let navigateHandler: ((path: string) => void) | null = null;
 let syntheticActivityId = -1;
 const CONTENT_REFRESH_MARGIN_MS = 60 * 60 * 1000;
-const FOLLOW_STORAGE_KEY = 'agent-studio-follow';
 
 export function setSocketNavigateHandler(handler: ((path: string) => void) | null): void {
   navigateHandler = handler;
@@ -132,24 +132,12 @@ function createClientId(): string {
 const TAB_CLIENT_ID = createClientId();
 
 function initialTheme(): ThemeMode {
-  try {
-    const saved = localStorage.getItem('agent-studio-theme');
-    if (saved === 'light' || saved === 'dark') return saved;
-  } catch {
-    // Storage can be unavailable in privacy modes; dark remains the default.
-  }
-  return 'dark';
+  const saved = readPreference('theme');
+  return saved === 'dark' ? 'dark' : 'light';
 }
 
 export function readInitialFollow(): boolean {
-  try {
-    const saved = localStorage.getItem(FOLLOW_STORAGE_KEY);
-    if (saved === 'false') return false;
-    if (saved === 'true') return true;
-  } catch {
-    // Default to true when storage is unavailable.
-  }
-  return true;
+  return readPreference('follow') !== 'false';
 }
 
 function readVisibilityAndFocus(): { visible: boolean; focused: boolean } {
@@ -731,24 +719,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setTheme: (theme) => {
     set({ theme });
-    document.documentElement.classList.toggle('theme-light', theme === 'light');
-    document.documentElement.style.colorScheme = theme;
-    try {
-      localStorage.setItem('agent-studio-theme', theme);
-    } catch {
-      // Theme still applies for this session.
-    }
+    applyDocumentTheme(theme);
+    writePreference('theme', theme);
   },
 
   toggleTheme: () => get().setTheme(get().theme === 'dark' ? 'light' : 'dark'),
 
   setFollowAgent: (followAgent) => {
     set({ followAgent });
-    try {
-      localStorage.setItem(FOLLOW_STORAGE_KEY, followAgent ? 'true' : 'false');
-    } catch {
-      // Preference still applies for this tab session.
-    }
+    writePreference('follow', followAgent ? 'true' : 'false');
     get().sendClientState({ follow: followAgent });
   },
 

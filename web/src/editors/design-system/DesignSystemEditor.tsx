@@ -42,14 +42,17 @@ function resolveColor(theme: JsonObject, value: string): string {
   return typeof resolved === 'string' ? resolved : '';
 }
 
+const THEME_LABELS: Record<string, string> = { light: '浅色令牌', dark: '深色令牌' };
+const themeLabel = (name: string) => THEME_LABELS[name] ?? name;
+
 function ContrastBadge({ result, large }: { result: ContrastResult | null; large: boolean }) {
-  if (!result) return <Badge>Invalid color</Badge>;
+  if (!result) return <Badge>颜色无效</Badge>;
   const pass = large ? result.aaLarge : result.aa;
   const aaa = large ? result.aaaLarge : result.aaa;
   return (
     <div className="contrast-badges">
-      <Badge tone={pass ? 'success' : 'danger'}>{pass ? <Check size={11} aria-hidden="true" /> : null} AA {pass ? 'pass' : 'fail'}</Badge>
-      <Badge tone={aaa ? 'success' : 'warning'}>AAA {aaa ? 'pass' : 'fail'}</Badge>
+      <Badge tone={pass ? 'success' : 'danger'}>{pass ? <Check size={11} aria-hidden="true" /> : null} AA {pass ? '通过' : '未通过'}</Badge>
+      <Badge tone={aaa ? 'success' : 'warning'}>AAA {aaa ? '通过' : '未通过'}</Badge>
       <code>{result.ratio.toFixed(2)}:1</code>
     </div>
   );
@@ -67,11 +70,11 @@ function ColorTokenField({ name, value, readOnly, onSave }: { name: string; valu
   return (
     <label className="color-token">
       <span className="color-token-swatch" style={{ background: value }}>
-        {!readOnly && parseColor(draft) ? <input type="color" value={/^#[0-9a-f]{6}$/i.test(draft) ? draft : '#000000'} onChange={(event) => setDraft(event.target.value)} onBlur={commit} aria-label={`${name} color picker`} /> : null}
+        {!readOnly && parseColor(draft) ? <input type="color" value={/^#[0-9a-f]{6}$/i.test(draft) ? draft : '#000000'} onChange={(event) => setDraft(event.target.value)} onBlur={commit} aria-label={`${name} 取色器`} /> : null}
       </span>
       <span className="color-token-copy">
         <strong>{name}</strong>
-        <input value={draft} readOnly={readOnly} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} aria-label={`${name} hex value`} spellCheck={false} />
+        <input value={draft} readOnly={readOnly} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} aria-label={`${name} 十六进制值`} spellCheck={false} />
       </span>
     </label>
   );
@@ -172,7 +175,7 @@ export function DesignSystemEditor({ artifact, api, revision, readOnly = false }
       const [nextCss, nextMd] = await Promise.all([api.readFile('project/tokens.css'), api.readFile('project/DESIGN.md')]);
       setCss(nextCss);
       setDesignMd(nextMd);
-      setStatus('tokens.css, manifest.json, and DESIGN.md generated.');
+      setStatus('已生成 tokens.css、manifest.json 与 DESIGN.md。');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -206,36 +209,36 @@ export function DesignSystemEditor({ artifact, api, revision, readOnly = false }
     <div className="design-system-editor">
       <header className="ds-header">
         <div>
-          <span className="inspector-eyebrow">Design System</span>
+          <span className="inspector-eyebrow">设计系统</span>
           <h1>{tokens.name ?? artifact.title}</h1>
-          <p>Tokens are the source of truth. Generated CSS and guidance stay in sync.</p>
+          <p>令牌是唯一的事实来源，生成的 CSS 与设计指南会保持同步。</p>
         </div>
         <div className="ds-header-actions">
-          <div className="segmented-control" aria-label="Token theme">
-            {themeNames.map((name) => <button key={name} type="button" className={cx(theme === name && 'is-active')} onClick={() => setTheme(name)}>{name}</button>)}
+          <div className="segmented-control" aria-label="令牌主题">
+            {themeNames.map((name) => <button key={name} type="button" className={cx(theme === name && 'is-active')} onClick={() => setTheme(name)}>{themeLabel(name)}</button>)}
           </div>
           {!readOnly ? (
-            <Button variant="secondary" onClick={() => void generate()} disabled={saving}>{saving ? <Spinner label="Generating" /> : <RefreshCw size={15} aria-hidden="true" />} Generate</Button>
+            <Button variant="secondary" onClick={() => void generate()} disabled={saving}>{saving ? <Spinner label="正在生成" /> : <RefreshCw size={15} aria-hidden="true" />} 生成</Button>
           ) : null}
         </div>
       </header>
 
       {error ? <div className="inline-error" role="alert">{error}</div> : null}
       {status ? <div className="inline-success" role="status">{status}</div> : null}
-      {loading ? <div className="editor-loading"><Spinner label="Loading design tokens" /></div> : null}
+      {loading ? <div className="editor-loading"><Spinner label="正在加载设计令牌" /></div> : null}
 
       <div className="ds-grid">
         <section className="ds-panel ds-colors">
-          <header><div><Palette size={17} aria-hidden="true" /><h2>Color palette</h2></div><Badge>{theme}</Badge></header>
-          <p className="panel-description">Edit a hex value and blur to save tokens and regenerate derived files.</p>
+          <header><div><Palette size={17} aria-hidden="true" /><h2>颜色</h2></div><Badge>{themeLabel(theme)}</Badge></header>
+          <p className="panel-description">修改十六进制值后移开焦点，即保存令牌并重新生成衍生文件。</p>
           <div className="color-token-grid">
             {Object.entries(colors).map(([name, value]) => <ColorTokenField key={name} name={name} value={String(value)} readOnly={readOnly} onSave={(next) => updateColor(name, next)} />)}
           </div>
         </section>
 
         <section className="ds-panel ds-contrast">
-          <header><div><Check size={17} aria-hidden="true" /><h2>WCAG 2.1 contrast</h2></div></header>
-          <p className="panel-description">Live ratios for declared foreground/background pairs.</p>
+          <header><div><Check size={17} aria-hidden="true" /><h2>WCAG 2.1 对比度</h2></div></header>
+          <p className="panel-description">已声明的前景 / 背景颜色对的实时对比度。</p>
           <div className="contrast-list">
             {pairs.map((pair, index) => {
               const result = evaluateContrast(pair.resolvedForeground, pair.resolvedBackground);
@@ -243,8 +246,8 @@ export function DesignSystemEditor({ artifact, api, revision, readOnly = false }
                 <article key={`${pair.name}-${pair.theme}-${index}`} className="contrast-row">
                   <div className="contrast-sample" style={{ color: pair.resolvedForeground, background: pair.resolvedBackground }}>Aa</div>
                   <div className="contrast-copy">
-                    <div><strong>{pair.name}</strong><Badge>{pair.theme}</Badge>{pair.size === 'large' ? <Badge>large</Badge> : null}</div>
-                    <code>{pair.resolvedForeground || '—'} on {pair.resolvedBackground || '—'}</code>
+                    <div><strong>{pair.name}</strong><Badge>{themeLabel(pair.theme)}</Badge>{pair.size === 'large' ? <Badge>大号文字</Badge> : null}</div>
+                    <code>{pair.resolvedForeground || '—'} / {pair.resolvedBackground || '—'}</code>
                     <ContrastBadge result={result} large={pair.size === 'large'} />
                   </div>
                 </article>
@@ -254,22 +257,22 @@ export function DesignSystemEditor({ artifact, api, revision, readOnly = false }
         </section>
 
         <section className="ds-panel ds-typography">
-          <header><div><Type size={17} aria-hidden="true" /><h2>Typography</h2></div></header>
+          <header><div><Type size={17} aria-hidden="true" /><h2>字体</h2></div></header>
           <div className="type-family" style={{ fontFamily: String(typography.fontFamily ?? 'system-ui, sans-serif') }}>{String(typography.fontFamily ?? 'system-ui, sans-serif')}</div>
           <div className="type-scale">
             {scale.map((size) => (
               <div key={size} className="type-scale-row">
                 <code>{size}px</code>
-                <span style={{ fontSize: `${size}px`, fontWeight: Number(typography.fontWeight ?? 400), lineHeight: Number(typography.lineHeight ?? 1.5) }}>Design with clarity</span>
+                <span style={{ fontSize: `${size}px`, fontWeight: Number(typography.fontWeight ?? 400), lineHeight: Number(typography.lineHeight ?? 1.5) }}>清晰的设计 Design with clarity</span>
               </div>
             ))}
           </div>
         </section>
 
         <section className="ds-panel ds-geometry">
-          <header><div><h2>Spacing & geometry</h2></div></header>
+          <header><div><h2>间距与圆角</h2></div></header>
           <div className="token-preview-group">
-            <h3>Spacing</h3>
+            <h3>间距</h3>
             <div className="spacing-list">
               {Object.entries(spacing).map(([name, value]) => (
                 <div key={name} className="spacing-row"><code>{name}</code><span className="spacing-bar" style={{ width: String(value) }} /><code>{String(value)}</code></div>
@@ -277,13 +280,13 @@ export function DesignSystemEditor({ artifact, api, revision, readOnly = false }
             </div>
           </div>
           <div className="token-preview-group">
-            <h3>Radii</h3>
+            <h3>圆角</h3>
             <div className="radii-list">
               {Object.entries(radii).map(([name, value]) => <div key={name}><span style={{ borderRadius: String(value) }} /><code>{name} · {String(value)}</code></div>)}
             </div>
           </div>
           <div className="token-preview-group">
-            <h3>Shadows</h3>
+            <h3>阴影</h3>
             <div className="shadow-list">
               {Object.entries(shadows).map(([name, value]) => <div key={name}><span style={{ boxShadow: String(value) }} /><code>{name}</code></div>)}
             </div>
@@ -297,7 +300,7 @@ export function DesignSystemEditor({ artifact, api, revision, readOnly = false }
               <button type="button" className={cx(previewTab === 'tokens-css' && 'is-active')} onClick={() => setPreviewTab('tokens-css')}>tokens.css</button>
             </div>
             {!readOnly ? (
-              <IconButton label="Download generated CSS" onClick={() => {
+              <IconButton label="下载 CSS" onClick={() => {
                 const blob = new Blob([css], { type: 'text/css' });
                 const href = URL.createObjectURL(blob);
                 const anchor = document.createElement('a');
@@ -308,16 +311,16 @@ export function DesignSystemEditor({ artifact, api, revision, readOnly = false }
               }} disabled={!css}><Download size={15} aria-hidden="true" /></IconButton>
             ) : null}
           </header>
-          <pre className="generated-preview">{previewTab === 'design-md' ? designMd || 'Generate the Design System to create DESIGN.md.' : css || 'Generate the Design System to create tokens.css.'}</pre>
+          <pre className="generated-preview">{previewTab === 'design-md' ? designMd || '生成设计系统后会创建 DESIGN.md。' : css || '生成设计系统后会创建 tokens.css。'}</pre>
         </section>
 
         {!readOnly ? (
           <section className="ds-panel ds-taste">
-            <header><div><Link2 size={17} aria-hidden="true" /><h2>Extract taste</h2></div></header>
-            <p className="panel-description">Measure a public page's palette, typography, spacing, radii, and shadows, then normalize them into tokens.</p>
+            <header><div><Link2 size={17} aria-hidden="true" /><h2>从 URL 提取风格</h2></div></header>
+            <p className="panel-description">测量公开网页的配色、字体、间距、圆角与阴影，并整理成令牌。</p>
             <form onSubmit={(event) => void extractTaste(event)} className="taste-form">
               <Field label="URL"><input type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com" required /></Field>
-              <Button variant="primary" type="submit" disabled={saving || !url.trim()}>{saving ? <Spinner label="Extracting taste" /> : <Link2 size={15} aria-hidden="true" />} Extract & apply</Button>
+              <Button variant="primary" type="submit" disabled={saving || !url.trim()}>{saving ? <Spinner label="正在提取风格" /> : <Link2 size={15} aria-hidden="true" />} 提取并应用</Button>
             </form>
           </section>
         ) : null}

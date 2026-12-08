@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/registry"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/registry"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 func checkPage(rootDir string) ([]types.Diagnostic, error) {

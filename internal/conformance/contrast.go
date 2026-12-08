@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 type tokenPair struct {

@@ -103,7 +103,7 @@ describe('DocsEditor persistence on unmount', () => {
       await Promise.resolve();
     });
 
-    expect(container.querySelector('[aria-label="Document content"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="文档内容"]')).not.toBeNull();
 
     await act(async () => {
       root.unmount();
@@ -135,7 +135,7 @@ describe('DocsEditor persistence on unmount', () => {
     });
 
     // Trigger a real TipTap document update via the Heading 2 toolbar button.
-    const h2Button = container.querySelector('button[aria-label="Heading 2"]') as HTMLButtonElement | null;
+    const h2Button = container.querySelector('button[aria-label="标题 2"]') as HTMLButtonElement | null;
     expect(h2Button).not.toBeNull();
 
     await act(async () => {

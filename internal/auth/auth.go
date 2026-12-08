@@ -21,12 +21,12 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/agent-studio/studio/internal/store"
+	"github.com/artifact-studio/studio/internal/store"
 	"github.com/google/uuid"
 )
 
 const (
-	// TokenPrefix prefixes every generated Agent Studio bearer token.
+	// TokenPrefix prefixes every generated Artifact Studio bearer token.
 	TokenPrefix = "ast_"
 
 	RoleAdmin = "admin"

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/daemon"
+	"github.com/artifact-studio/studio/internal/daemon"
 )
 
 func executeCLI(t *testing.T, home, addr string, args ...string) (string, error) {

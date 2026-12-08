@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agent-studio/studio/internal/blobstore"
-	"github.com/agent-studio/studio/internal/client"
-	"github.com/agent-studio/studio/internal/daemon"
-	"github.com/agent-studio/studio/internal/mcpproxy"
+	"github.com/artifact-studio/studio/internal/blobstore"
+	"github.com/artifact-studio/studio/internal/client"
+	"github.com/artifact-studio/studio/internal/daemon"
+	"github.com/artifact-studio/studio/internal/mcpproxy"
 	"github.com/spf13/cobra"
 )
 
@@ -70,7 +70,7 @@ func newServeCommand(options *globalOptions) *cobra.Command {
 				return err
 			}
 			defer removeDaemonMetadata(metadataPath, os.Getpid())
-			fmt.Fprintf(cmd.ErrOrStderr(), "Agent Studio (%s) listening on %s (content: %s)\n", service.Mode(), service.URL(), service.ContentURL())
+			fmt.Fprintf(cmd.ErrOrStderr(), "Artifact Studio (%s) listening on %s (content: %s)\n", service.Mode(), service.URL(), service.ContentURL())
 			if service.Mode() == daemon.ModeRemote {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Issue per-agent tokens with: studio token create <name> --role agent\n")
 			}
@@ -106,7 +106,7 @@ func newMCPCommand(options *globalOptions) *cobra.Command {
 	var agent string
 	var preferEmbedded bool
 	command := &cobra.Command{
-		Use: "mcp", Short: "Bridge Agent Studio's Streamable HTTP MCP server over stdio", Args: cobra.NoArgs,
+		Use: "mcp", Short: "Bridge Artifact Studio's Streamable HTTP MCP server over stdio", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			proxy, err := mcpproxy.New(cmd.Context(), mcpproxy.Config{
 				Client:         options.clientConfig(),

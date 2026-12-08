@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/dc"
+	"github.com/artifact-studio/studio/internal/dc"
 	xhtml "golang.org/x/net/html"
 )
 

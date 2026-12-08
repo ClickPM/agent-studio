@@ -1,4 +1,4 @@
-// Package daemon implements Agent Studio's local/remote HTTP, WebSocket,
+// Package daemon implements Artifact Studio's local/remote HTTP, WebSocket,
 // authentication, content-origin isolation, versioned persistence,
 // browser-rendering, and export service.
 package daemon
@@ -17,14 +17,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/agent-studio/studio/internal/auth"
-	"github.com/agent-studio/studio/internal/blobstore"
-	"github.com/agent-studio/studio/internal/browser"
-	"github.com/agent-studio/studio/internal/exporters"
-	"github.com/agent-studio/studio/internal/registry"
-	"github.com/agent-studio/studio/internal/store"
-	"github.com/agent-studio/studio/internal/types"
-	"github.com/agent-studio/studio/internal/versioning"
+	"github.com/artifact-studio/studio/internal/auth"
+	"github.com/artifact-studio/studio/internal/blobstore"
+	"github.com/artifact-studio/studio/internal/browser"
+	"github.com/artifact-studio/studio/internal/exporters"
+	"github.com/artifact-studio/studio/internal/homedir"
+	"github.com/artifact-studio/studio/internal/registry"
+	"github.com/artifact-studio/studio/internal/store"
+	"github.com/artifact-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/versioning"
 	"github.com/go-chi/chi/v5"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
@@ -685,7 +686,7 @@ func resolveHome(value string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("daemon: resolve user home: %w", err)
 		}
-		value = filepath.Join(home, ".agent-studio")
+		value = homedir.In(home)
 	}
 	absolute, err := filepath.Abs(value)
 	if err != nil {

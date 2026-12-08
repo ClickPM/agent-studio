@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/store"
+	"github.com/artifact-studio/studio/internal/store"
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 )

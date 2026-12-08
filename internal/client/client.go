@@ -1,4 +1,4 @@
-// Package client implements Agent Studio's HTTP-only client used by the CLI
+// Package client implements Artifact Studio's HTTP-only client used by the CLI
 // and the stdio MCP thin client. It never opens studio.db or imports server-side
 // persistence/daemon packages.
 package client
@@ -22,7 +22,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agent-studio/studio/internal/opener"
+	"github.com/artifact-studio/studio/internal/homedir"
+	"github.com/artifact-studio/studio/internal/opener"
 )
 
 const DefaultAutoStartIdleTimeout = "30m"
@@ -65,7 +66,7 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("daemon %s %s: HTTP %d", e.Method, e.Path, e.Status)
 }
 
-// Client talks to an Agent Studio daemon purely over HTTP.
+// Client talks to an Artifact Studio daemon purely over HTTP.
 type Client struct {
 	homeDir        string
 	addr           string
@@ -89,9 +90,7 @@ func New(cfg Config) (*Client, error) {
 		homeDir = strings.TrimSpace(os.Getenv("STUDIO_HOME"))
 	}
 	if homeDir == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			homeDir = filepath.Join(h, ".agent-studio")
-		}
+		homeDir = homedir.Default()
 	}
 	if homeDir != "" {
 		if abs, err := filepath.Abs(homeDir); err == nil {

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agent-studio/studio/internal/exporters"
-	"github.com/agent-studio/studio/internal/store"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/exporters"
+	"github.com/artifact-studio/studio/internal/store"
+	"github.com/artifact-studio/studio/internal/types"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -82,7 +82,7 @@ func (s *Server) getSharePullManifest(w http.ResponseWriter, r *http.Request) {
 
 	archiveURL := base + "/archive"
 	archiveName := shareArchiveFilename(artifact.Title, artifact.CurrentVersion)
-	instructions := fmt.Sprintf("Read-only Agent Studio artifact %q (%s, version %d). Download every file as a zip: curl -fsSL '%s' -o '%s'. Fetch one file: GET files[].url. Rendered exports: GET exports[].url (may take a while). URLs always serve the latest version; re-fetch this manifest to pick up changes.",
+	instructions := fmt.Sprintf("Read-only Artifact Studio artifact %q (%s, version %d). Download every file as a zip: curl -fsSL '%s' -o '%s'. Fetch one file: GET files[].url. Rendered exports: GET exports[].url (may take a while). URLs always serve the latest version; re-fetch this manifest to pick up changes.",
 		artifact.Title, artifact.Type, artifact.CurrentVersion, archiveURL, archiveName)
 
 	writePublicJSON(w, r, http.StatusOK, map[string]any{

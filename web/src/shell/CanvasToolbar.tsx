@@ -25,18 +25,18 @@ interface ToolDefinition {
 }
 
 const TOOLS: ToolDefinition[] = [
-  { id: 'select', label: 'Select', icon: MousePointer2 },
-  { id: 'pan', label: 'Pan', icon: Hand },
-  { id: 'rect', label: 'Rectangle', icon: Square },
-  { id: 'ellipse', label: 'Ellipse', icon: Circle },
-  { id: 'polygon', label: 'Polygon', icon: Pentagon },
-  { id: 'line', label: 'Line', icon: Minus },
-  { id: 'arrow', label: 'Arrow', icon: ArrowUpRight },
-  { id: 'freehand', label: 'Freehand pen', icon: Pencil },
-  { id: 'sticky', label: 'Sticky note', icon: StickyNote },
-  { id: 'text', label: 'Text', icon: Type },
-  { id: 'frame', label: 'Frame', icon: Frame },
-  { id: 'comment', label: 'Comment', icon: MessageSquare },
+  { id: 'select', label: '选择', icon: MousePointer2 },
+  { id: 'pan', label: '平移', icon: Hand },
+  { id: 'rect', label: '矩形', icon: Square },
+  { id: 'ellipse', label: '椭圆', icon: Circle },
+  { id: 'polygon', label: '多边形', icon: Pentagon },
+  { id: 'line', label: '直线', icon: Minus },
+  { id: 'arrow', label: '箭头', icon: ArrowUpRight },
+  { id: 'freehand', label: '画笔', icon: Pencil },
+  { id: 'sticky', label: '便签', icon: StickyNote },
+  { id: 'text', label: '文字', icon: Type },
+  { id: 'frame', label: '画框', icon: Frame },
+  { id: 'comment', label: '评论', icon: MessageSquare },
 ];
 
 export const STICKY_COLORS = ['#fef08a', '#bfdbfe', '#bbf7d0', '#fecaca', '#e9d5ff', '#ffffff'];
@@ -60,7 +60,7 @@ export function CanvasToolbar({
 }) {
   const visible = TOOLS.filter((item) => !tools || tools.includes(item.id));
   return (
-    <div className="canvas-toolbar" role="toolbar" aria-label="Canvas tools">
+    <div className="canvas-toolbar" role="toolbar" aria-label="画布工具">
       <div className="canvas-toolbar-group">
         {visible.map(({ id, label, icon: Icon }) => (
           <IconButton
@@ -75,12 +75,12 @@ export function CanvasToolbar({
         ))}
       </div>
       {onStickyColorChange && stickyColor ? (
-        <div className="canvas-toolbar-group sticky-colors" aria-label="Sticky note colors">
+        <div className="canvas-toolbar-group sticky-colors" aria-label="便签颜色">
           {STICKY_COLORS.map((color) => (
             <button
               key={color}
               type="button"
-              aria-label={`Sticky color ${color}`}
+              aria-label={`便签颜色 ${color}`}
               aria-pressed={stickyColor === color}
               className={cx('sticky-color', stickyColor === color && 'is-active')}
               style={{ background: color }}
@@ -90,7 +90,7 @@ export function CanvasToolbar({
         </div>
       ) : null}
       <div className="canvas-toolbar-group">
-        <IconButton label="Zoom to fit" onClick={onZoomToFit}><Maximize size={17} aria-hidden="true" /></IconButton>
+        <IconButton label="适应画面" onClick={onZoomToFit}><Maximize size={17} aria-hidden="true" /></IconButton>
         {actions}
       </div>
     </div>

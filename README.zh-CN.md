@@ -1,4 +1,4 @@
-# Agent Studio
+# Artifact Studio
 
 [English](./README.md) | **简体中文**
 
@@ -8,7 +8,7 @@
 
 ## 概览
 
-Agent Studio 让位于任意机器上的一个或多个 AI Agent 协作操作同一个产物实例，同时你可以在本机浏览器中实时观看画布变化：
+Artifact Studio 让位于任意机器上的一个或多个 AI Agent 协作操作同一个产物实例，同时你可以在本机浏览器中实时观看画布变化：
 
 - **项目化与不可变版本**：在项目（`default` 或自定义 slug）下同时组织多种类型的产物。每次写入都会生成一个不可变版本，完整记录 Token 与 Agent 署名、文件清单、内容寻址 Blob 存储，并支持版本对比与一键回滚。
 - **实时画布与跟随模式**：通过 WebSocket 实时呈现 Agent 的发布与修改。本地模式下，Agent 首次写入时可自动拉起本机浏览器；当已打开的工作台标签页开启“跟随”时，画布会自动跳转到最新写入并无刷新更新预览。
@@ -74,9 +74,9 @@ studio serve
 首次启动时会自动完成以下初始化：
 
 - 守护进程监听 `127.0.0.1:4810`（`--addr`），公开控制面源为 `http://127.0.0.1:4810`，隔离内容源为 `http://localhost:4810`。
-- 数据存放在 `~/.agent-studio`（可通过 `--home` 或 `STUDIO_HOME` 覆盖）。
-- 自动生成名为 `local` 的引导 `admin` Token，并以 `0600` 权限写入 `~/.agent-studio/token`。
-- 运行时元信息（`url`、`contentUrl`、`addr`、`pid`、`mode`、`version`）写入 `~/.agent-studio/daemon.json`（该文件绝不包含 Token）。
+- 数据存放在 `~/.artifact-studio`（可通过 `--home` 或 `STUDIO_HOME` 覆盖）。
+- 自动生成名为 `local` 的引导 `admin` Token，并以 `0600` 权限写入 `~/.artifact-studio/token`。
+- 运行时元信息（`url`、`contentUrl`、`addr`、`pid`、`mode`、`version`）写入 `~/.artifact-studio/daemon.json`（该文件绝不包含 Token）。
 
 ### 登录工作台
 
@@ -88,7 +88,7 @@ studio login
 studio login --no-open --next /
 ```
 
-也可以直接访问 `http://127.0.0.1:4810/login`，粘贴 `~/.agent-studio/token` 中的内容登录。
+也可以直接访问 `http://127.0.0.1:4810/login`，粘贴 `~/.artifact-studio/token` 中的内容登录。
 
 ### 自动拉起与优雅停止
 
@@ -104,7 +104,7 @@ studio stop
 
 ## 远程模式
 
-远程模式将一台共享 Agent Studio 实例托管在服务器上，供多台机器上的 Agent 协作访问。它要求在保留原始 `Host` 请求头的 TLS 反向代理（如 Caddy 或 Nginx）后配置**两个独立源**：
+远程模式将一台共享 Artifact Studio 实例托管在服务器上，供多台机器上的 Agent 协作访问。它要求在保留原始 `Host` 请求头的 TLS 反向代理（如 Caddy 或 Nginx）后配置**两个独立源**：
 
 - `--public-url`（或 `STUDIO_PUBLIC_URL`）：托管工作台 SPA、`/api/*`、`/ws`、`/mcp`、`/auth/login` 与带签名的 `/dl/*` 下载。
 - `--content-url`（或 `STUDIO_CONTENT_URL`）：在 `/c/{cap}/{id}/v{n}/*` 下以无 Cookie 只读沙箱方式提供产物文件。
@@ -113,7 +113,7 @@ studio stop
 studio serve \
   --mode remote \
   --addr 127.0.0.1:4810 \
-  --home /var/lib/agent-studio \
+  --home /var/lib/artifact-studio \
   --public-url https://studio.example.com \
   --content-url https://content.example.com
 ```
@@ -121,7 +121,7 @@ studio serve \
 远程模式首次启动时会在 `<home>/token`（权限 `0600`）中生成名为 `admin` 的引导管理员 Token。请为每台机器或每个 Agent 客户端签发独立的 `agent` 角色 Token，以便版本历史清晰署名：
 
 ```bash
-ADMIN_TOKEN=$(cat /var/lib/agent-studio/token)
+ADMIN_TOKEN=$(cat /var/lib/artifact-studio/token)
 
 studio --server https://studio.example.com --token "$ADMIN_TOKEN" \
   token create laptop/claude-code --role agent --json
@@ -154,14 +154,14 @@ studio --server https://studio.example.com --token "$ADMIN_TOKEN" \
 ```bash
 export STUDIO_TOKEN="ast_your_agent_token"
 
-claude mcp add --transport http agent-studio https://studio.example.com/mcp \
+claude mcp add --transport http artifact-studio https://studio.example.com/mcp \
   --header "Authorization: Bearer $STUDIO_TOKEN"
 ```
 
 #### Codex（`~/.codex/config.toml`）
 
 ```toml
-[mcp_servers.agent-studio]
+[mcp_servers.artifact-studio]
 url = "https://studio.example.com/mcp"
 bearer_token_env_var = "STUDIO_TOKEN"
 ```
@@ -171,7 +171,7 @@ bearer_token_env_var = "STUDIO_TOKEN"
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "serverUrl": "https://studio.example.com/mcp",
       "headers": {
         "Authorization": "Bearer ast_your_agent_token"
@@ -186,7 +186,7 @@ bearer_token_env_var = "STUDIO_TOKEN"
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "type": "http",
       "url": "https://studio.example.com/mcp",
       "headers": {
@@ -210,7 +210,7 @@ studio mcp [--server URL] [--token-file PATH] [--agent NAME] [--prefer-embedded]
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "command": "studio",
       "args": [
         "mcp",
@@ -228,7 +228,7 @@ studio mcp [--server URL] [--token-file PATH] [--agent NAME] [--prefer-embedded]
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "command": "studio",
       "args": ["mcp"]
     }
@@ -287,7 +287,7 @@ Agent 初始化 MCP 会话时，服务端会通过 `initialize.result.instructio
 
 | 参数 | 环境变量 | 说明 |
 | :--- | :--- | :--- |
-| `--home <dir>` | `STUDIO_HOME` | Studio 数据目录（默认 `~/.agent-studio`） |
+| `--home <dir>` | `STUDIO_HOME` | Studio 数据目录（默认 `~/.artifact-studio`） |
 | `--addr <host:port>` | — | 本地守护进程监听/目标地址（默认 `127.0.0.1:4810`，`serve --mode remote` 默认 `0.0.0.0:4810`） |
 | `--server <url>` | — | 守护进程基础 URL（覆盖 `--addr`；连接远程服务器时使用） |
 | `--token <token>` | `STUDIO_TOKEN` | 鉴权使用的 Bearer Token |
@@ -382,10 +382,10 @@ studio version
 
 ## 数据目录结构（`--home`）
 
-所有持久化状态统一存放在 `--home`（默认 `~/.agent-studio`）下：
+所有持久化状态统一存放在 `--home`（默认 `~/.artifact-studio`）下：
 
 ```text
-~/.agent-studio/
+~/.artifact-studio/
 ├── studio.db                     # SQLite 数据库（WAL，schema v2）— 仅由守护进程打开
 ├── daemon.lock                   # 排他文件锁，防止同目录多进程并发冲突
 ├── daemon.json                   # 运行时 URL、addr、pid、mode、version（绝不含 Token）

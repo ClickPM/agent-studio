@@ -1,4 +1,4 @@
-import { Moon, Sun } from 'lucide-react';
+import { Unlink } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createSharedEditorAPI,
@@ -15,37 +15,20 @@ import { DesignSystemEditor } from '../editors/design-system/DesignSystemEditor'
 import { DocsEditor } from '../editors/docs/DocsEditor';
 import { WhiteboardEditor } from '../editors/whiteboard/WhiteboardEditor';
 import type { ThemeMode } from '../store/studioStore';
-import { Badge, IconButton, Spinner, formatRelativeDate } from './ui';
+import { applyDocumentTheme, readPreference, writePreference } from '../preferences';
+import { BrandMark, PRODUCT_NAME, typeLabel } from './brand';
+import { Segmented, Spinner, formatRelativeDate } from './ui';
 
 const POLL_INTERVAL_MS = 15_000;
 // Content caps live 12 hours; take a fresh one well before that.
 const CONTENT_URL_REFRESH_MS = 6 * 60 * 60 * 1000;
 
-const TYPE_LABELS: Record<string, string> = {
-  design: 'Design',
-  'design-system': 'Design System',
-  slides: 'Slides',
-  whiteboard: 'Whiteboard',
-  docs: 'Docs',
-  sheets: 'Sheets',
-  data: 'Data',
-  motion: 'Motion',
-  page: 'Page',
-};
 
 const HTML_ENTRY_TYPES = new Set(['page', 'design', 'slides', 'motion', 'design-system']);
 
-const THEME_STORAGE_KEY = 'agent-studio-theme';
-
 /** The viewer's saved theme, or light: shared boards are mostly authored on a light canvas. */
 function initialSharedTheme(): ThemeMode {
-  try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark') return saved;
-  } catch {
-    // Storage can be unavailable in privacy modes.
-  }
-  return 'light';
+  return readPreference('theme') === 'dark' ? 'dark' : 'light';
 }
 
 const noopRunCheck = async (): Promise<void> => undefined;
@@ -61,18 +44,12 @@ export function SharedView({ token }: { token: string }) {
   const [theme, setTheme] = useState<ThemeMode>(initialSharedTheme);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('theme-light', theme === 'light');
-    document.documentElement.style.colorScheme = theme;
+    applyDocumentTheme(theme);
   }, [theme]);
 
-  const toggleTheme = () => {
-    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+  const chooseTheme = (next: ThemeMode) => {
     setTheme(next);
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, next);
-    } catch {
-      // The theme still applies for this visit.
-    }
+    writePreference('theme', next);
   };
 
   useEffect(() => {
@@ -191,8 +168,8 @@ export function SharedView({ token }: { token: string }) {
     return (
       <div className="app-shell workspace-shell">
         <main className="workspace-loading">
-          <Spinner label="Loading shared artifact" />
-          <span>Loading shared artifact…</span>
+          <Spinner label="正在加载分享内容" />
+          <span>正在加载分享内容…</span>
         </main>
       </div>
     );
@@ -201,9 +178,14 @@ export function SharedView({ token }: { token: string }) {
   if (status === 'invalid') {
     return (
       <div className="app-shell workspace-shell">
-        <main className="workspace-error shared-invalid" data-testid="shared-invalid">
-          <h1>Link unavailable</h1>
-          <p>This link is invalid or has been revoked.</p>
+        <main className="link-invalid" data-testid="shared-invalid">
+          <div className="link-invalid-icon" aria-hidden="true">
+            <Unlink size={22} />
+          </div>
+          <h1>链接已失效</h1>
+          <p>这个分享链接已经过期或被分享者吊销。如需继续查看，请联系分享者重新生成链接。</p>
+          <code className="slug-pill">/s/…{token.slice(-3)}</code>
+          <span className="link-invalid-brand">{PRODUCT_NAME}</span>
         </main>
       </div>
     );
@@ -213,14 +195,12 @@ export function SharedView({ token }: { token: string }) {
     return (
       <div className="app-shell workspace-shell">
         <main className="workspace-error">
-          <h1>Unable to load shared artifact</h1>
-          <p>{errorMessage || 'Please try again later.'}</p>
+          <h1>无法加载分享内容</h1>
+          <p>{errorMessage || '请稍后再试。'}</p>
         </main>
       </div>
     );
   }
-
-  const typeLabel = TYPE_LABELS[data.artifact.type] ?? data.artifact.type;
 
   const renderBody = () => {
     if (data.artifact.type === 'whiteboard') {
@@ -232,7 +212,7 @@ export function SharedView({ token }: { token: string }) {
     if (data.artifact.type === 'sheets' || data.artifact.type === 'data') {
       return (
         <main className="workspace-error shared-unsupported" data-testid="shared-unsupported">
-          <p>Preview for this artifact type isn&apos;t supported in shared links yet.</p>
+          <p>分享链接暂不支持预览这种产物类型。</p>
         </main>
       );
     }
@@ -267,7 +247,7 @@ export function SharedView({ token }: { token: string }) {
     }
     return (
       <main className="workspace-error shared-unsupported" data-testid="shared-unsupported">
-        <p>Preview for this artifact type isn&apos;t supported in shared links yet.</p>
+        <p>分享链接暂不支持预览这种产物类型。</p>
       </main>
     );
   };
@@ -276,24 +256,32 @@ export function SharedView({ token }: { token: string }) {
     <div className="app-shell workspace-shell shared-shell" data-testid="shared-view">
       <header className="workspace-topbar shared-topbar">
         <div className="workspace-topbar-left shared-topbar-left">
+          <BrandMark size={28} />
           <h1 className="shared-title">{data.artifact.title}</h1>
-          <Badge tone="accent">{typeLabel}</Badge>
-          <Badge>Read-only</Badge>
+          <span className="type-pill">{typeLabel(data.artifact.type)}</span>
+          <span className="version-badge">只读 · v{data.version.number}</span>
+          <span className="shared-updated">更新于 {formatRelativeDate(data.artifact.updatedAt)}</span>
         </div>
         <div className="workspace-topbar-actions shared-topbar-meta">
-          <span className="shared-updated">Updated {formatRelativeDate(data.artifact.updatedAt)}</span>
-          <IconButton
-            data-testid="shared-theme-toggle"
-            label={theme === 'dark' ? 'Light mode' : 'Dark mode'}
-            onClick={toggleTheme}
-          >
-            {theme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
-          </IconButton>
+          <Segmented
+            testId="shared-theme-toggle"
+            label="主题"
+            value={theme}
+            onChange={chooseTheme}
+            options={[
+              { value: 'light', label: '浅色' },
+              { value: 'dark', label: '深色' },
+            ]}
+          />
         </div>
       </header>
       <div className="workspace-body">
         <div className="workspace-editor">{renderBody()}</div>
       </div>
+      <footer className="shared-footer">
+        <span>通过 {PRODUCT_NAME} 分享</span>
+        <span>内容由分享者维护，你看到的是发布时的版本</span>
+      </footer>
     </div>
   );
 }

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/auth"
+	"github.com/artifact-studio/studio/internal/auth"
 	"github.com/go-chi/chi/v5"
 )
 

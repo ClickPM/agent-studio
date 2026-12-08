@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 
-	"github.com/agent-studio/studio/internal/client"
+	"github.com/artifact-studio/studio/internal/client"
+	"github.com/artifact-studio/studio/internal/homedir"
 	"github.com/spf13/cobra"
 )
 
@@ -28,18 +28,14 @@ func defaultHome() string {
 	if value := strings.TrimSpace(os.Getenv("STUDIO_HOME")); value != "" {
 		return value
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ".agent-studio"
-	}
-	return filepath.Join(home, ".agent-studio")
+	return homedir.Default()
 }
 
 func newRootCommand() *cobra.Command {
 	options := &globalOptions{}
 	root := &cobra.Command{
 		Use:           "studio",
-		Short:         "Agent Studio local/remote artifact workbench daemon and MCP server",
+		Short:         "Artifact Studio local/remote artifact workbench daemon and MCP server",
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,

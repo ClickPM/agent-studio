@@ -1,5 +1,5 @@
 {
-  "name": "@agent-studio/dc-runtime",
+  "name": "@artifact-studio/dc-runtime",
   "version": "0.1.0",
   "private": true,
   "type": "module",

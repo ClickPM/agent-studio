@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { KeyRound } from 'lucide-react';
+import { AlertCircle, KeyRound } from 'lucide-react';
+import { isUnauthorizedError } from '../api/client';
 import { useStudioStore } from '../store/studioStore';
+import { BrandMark, PRODUCT_NAME } from './brand';
 import { Button, Field, Spinner } from './ui';
 
 export function LoginView({ onSuccess }: { onSuccess: () => void }) {
@@ -13,7 +15,7 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
     event.preventDefault();
     const trimmed = token.trim();
     if (!trimmed) {
-      setError('Enter a bearer token.');
+      setError('请输入访问令牌。');
       return;
     }
     setBusy(true);
@@ -23,7 +25,13 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
       setToken('');
       onSuccess();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Sign-in failed');
+      setError(
+        isUnauthorizedError(cause)
+          ? '令牌无效或已被吊销，请在终端运行 studio token create 重新签发。'
+          : cause instanceof Error
+            ? cause.message
+            : '登录失败',
+      );
     } finally {
       setBusy(false);
     }
@@ -31,17 +39,19 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
 
   return (
     <main className="login-view">
-      <section className="login-card" aria-label="Sign in to Agent Studio">
+      <section className="login-card" aria-label={`登录 ${PRODUCT_NAME}`}>
         <div className="login-brand">
-          <div className="library-brand-mark" aria-hidden="true"><span /><span /><span /></div>
-          <div>
-            <div className="library-eyebrow">Agent Studio</div>
-            <h1>Sign in</h1>
-            <p>Paste an Agent Studio token (<code>ast_…</code>) or open a link from <code>studio login</code>.</p>
-          </div>
+          <BrandMark size={34} />
+          <span>{PRODUCT_NAME}</span>
         </div>
-        <form data-testid="login-form" className="modal-form" onSubmit={(event) => void submit(event)}>
-          <Field label="Bearer token" hint="Stored locally in ~/.agent-studio/token on single-machine installs.">
+        <div className="login-heading">
+          <h1>登录</h1>
+          <p>
+            粘贴访问令牌（<code>ast_…</code>），或直接打开 <code>studio login</code> 生成的登录链接。
+          </p>
+        </div>
+        <form data-testid="login-form" className="login-form" onSubmit={(event) => void submit(event)}>
+          <Field label="访问令牌" hint="单机安装时令牌保存在 ~/.artifact-studio/token">
             <input
               data-testid="token-input"
               type="password"
@@ -54,18 +64,21 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
             />
           </Field>
           {error ? (
-            <div data-testid="login-error" className="inline-error" role="alert">
-              {error}
+            <div data-testid="login-error" className="inline-error has-icon" role="alert">
+              <AlertCircle size={15} aria-hidden="true" />
+              <span>{error}</span>
             </div>
           ) : null}
-          <div className="modal-actions">
-            <Button data-testid="login-submit" variant="primary" type="submit" disabled={busy || !token.trim()}>
-              {busy ? <Spinner label="Signing in" /> : <KeyRound size={15} aria-hidden="true" />}
-              Sign in
-            </Button>
-          </div>
+          <Button data-testid="login-submit" className="login-submit" variant="primary" type="submit" disabled={busy || !token.trim()}>
+            {busy ? <Spinner label="正在登录" /> : <KeyRound size={15} aria-hidden="true" />}
+            登录
+          </Button>
         </form>
       </section>
+      <p className="login-footnote">
+        <span className="status-dot tone-ok" aria-hidden="true" />
+        Artifact Studio 守护进程 <code>{window.location.host}</code>
+      </p>
     </main>
   );
 }

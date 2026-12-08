@@ -388,9 +388,9 @@ describe('WS protocol messages and live event handling', () => {
   it('persists followAgent preference in localStorage', () => {
     useStudioStore.getState().setFollowAgent(false);
     expect(useStudioStore.getState().followAgent).toBe(false);
-    expect(localStorage.getItem('agent-studio-follow')).toBe('false');
+    expect(localStorage.getItem('artifact-studio-follow')).toBe('false');
     useStudioStore.getState().toggleFollowAgent();
     expect(useStudioStore.getState().followAgent).toBe(true);
-    expect(localStorage.getItem('agent-studio-follow')).toBe('true');
+    expect(localStorage.getItem('artifact-studio-follow')).toBe('true');
   });
 });

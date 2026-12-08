@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/dc"
-	"github.com/agent-studio/studio/internal/registry"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/dc"
+	"github.com/artifact-studio/studio/internal/registry"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 // CheckArtifact validates an artifact root according to its registered type.

@@ -1,6 +1,6 @@
 # Third-Party Notices & Attributions
 
-Agent Studio is a clean-room Go + TypeScript implementation inspired by and crediting:
+Artifact Studio is a clean-room Go + TypeScript implementation inspired by and crediting:
 
 - **Open Artifacts** (`JimLiu/open-artifact`, Apache License 2.0): `.dc.html` design component concept, 9 artifact type taxonomy, local daemon + comment-to-agent workflow.
 - **UI Skills** (`ibelick/skills`, MIT License): taste measurement methodology (`extract-taste`), `DESIGN.md` structure (`create-design-md`), `baseline-ui` deslop rules, and evidence-based UI audit (`improve-ui`).

@@ -1,4 +1,4 @@
-# Agent Studio Platform v2 设计
+# Artifact Studio Platform v2 设计
 
 状态：已定稿，按第 15 节切片实施。基线 commit `ccdb577`。
 约定：HTTP JSON 字段一律 camelCase（沿用现有 API）；MCP 工具参数一律 snake_case（对标 Claude Artifacts）；MCP 结果沿用 HTTP 的 camelCase 结构。
@@ -136,7 +136,7 @@ app router 对所有请求（静态资源除外）：
 
 ## 5. 数据模型
 
-### 5.1 磁盘布局（`<home>`，默认 `~/.agent-studio`）
+### 5.1 磁盘布局（`<home>`，默认 `~/.artifact-studio`）
 
 ```
 studio.db            SQLite（WAL），只有 daemon 打开
@@ -364,7 +364,7 @@ presenter 规则（触发：agent 的 create / publish / edit / rollback / data 
 
 ### 9.2 工具命名（已定：改名为 `studio_*`）
 
-用户已确认改名为 `studio_*`（snake_case），旧名 `Artifact`/`ArtifactData`/`ArtifactComments` 不保留别名。理由：Claude Code 内置工具同名 `Artifact`/`ArtifactData`/`ArtifactComments`，描述高度重叠但语义不同（claude.ai 发布 vs 本平台）；Claude Code 延迟加载工具时只按名字列出，`mcp__agent-studio__Artifact` 与内置 `Artifact` 易被混用；snake_case 满足各家函数名约束（`^[a-zA-Z0-9_-]{1,64}$`）。拆成按动作的多个小工具，使每个动作的参数都能在 schema 里严格类型化，并避免顶层 `oneOf`（部分客户端/模型不支持）。
+用户已确认改名为 `studio_*`（snake_case），旧名 `Artifact`/`ArtifactData`/`ArtifactComments` 不保留别名。理由：Claude Code 内置工具同名 `Artifact`/`ArtifactData`/`ArtifactComments`，描述高度重叠但语义不同（claude.ai 发布 vs 本平台）；Claude Code 延迟加载工具时只按名字列出，`mcp__artifact-studio__Artifact` 与内置 `Artifact` 易被混用；snake_case 满足各家函数名约束（`^[a-zA-Z0-9_-]{1,64}$`）。拆成按动作的多个小工具，使每个动作的参数都能在 schema 里严格类型化，并避免顶层 `oneOf`（部分客户端/模型不支持）。
 
 ### 9.3 工具 schema
 
@@ -397,7 +397,7 @@ presenter 规则（触发：agent 的 create / publish / edit / rollback / data 
 ### 9.4 服务端 instructions（initialize 下发，≤1500 字符）
 
 ```
-Agent Studio hosts versioned design artifacts (design, design-system, slides, whiteboard, docs, sheets, data, motion, page) grouped into projects. The user watches a live canvas while you work.
+Artifact Studio hosts versioned design artifacts (design, design-system, slides, whiteboard, docs, sheets, data, motion, page) grouped into projects. The user watches a live canvas while you work.
 1. Call studio_quickstart(type, project) before creating a new kind of artifact: it returns the authoring guide, starter files and the project's design system.
 2. Create with studio_publish(type, title, files). Update with studio_publish(artifact_id, base_version, files) or small studio_edit(old_string→new_string). Content travels in the call; never write to the server's disk.
 3. Always pass the base_version you last read. On version_conflict: studio_read, merge, retry with the returned version.

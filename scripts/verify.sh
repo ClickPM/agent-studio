@@ -29,7 +29,7 @@ mkdir -p bin
 go build -o bin/studio ./cmd/studio
 
 echo "==> [4/6] Single-binary E2E smoke test"
-SMOKE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/agent-studio-smoke.XXXXXX")
+SMOKE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/artifact-studio-smoke.XXXXXX")
 SMOKE_HOME=$(cd "$SMOKE_HOME" && pwd -P)
 SMOKE_PID=""
 
@@ -101,7 +101,7 @@ curl -fsS -H "Authorization: Bearer $SMOKE_TOKEN" "$DAEMON_URL/api/health" | jq 
 
 UI_FILE="$SMOKE_HOME/ui.html"
 curl -fsS "$DAEMON_URL/" -o "$UI_FILE"
-grep -q "Agent Studio" "$UI_FILE"
+grep -q "Artifact Studio" "$UI_FILE"
 JS_ASSET=$(grep -oE '/assets/[^" ]+\.js' "$UI_FILE" | head -n 1)
 if [ -z "$JS_ASSET" ]; then
   echo "FAIL: embedded UI did not reference a built JS asset" >&2
@@ -228,7 +228,7 @@ ACCEPTANCE_SCRIPTS=(
 )
 for script in "${ACCEPTANCE_SCRIPTS[@]}"; do
   echo "--> scripts/acceptance/$script"
-  ACC_LOG=$(mktemp "${TMPDIR:-/tmp}/agent-studio-acceptance.XXXXXX")
+  ACC_LOG=$(mktemp "${TMPDIR:-/tmp}/artifact-studio-acceptance.XXXXXX")
   if ! "./scripts/acceptance/$script" >"$ACC_LOG" 2>&1; then
     grep -v '^[0-9]\{4\}/[0-9][0-9]/[0-9][0-9] ' "$ACC_LOG" | tail -n 40 >&2
     rm -f "$ACC_LOG"

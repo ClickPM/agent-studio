@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/client"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/client"
+	"github.com/artifact-studio/studio/internal/types"
 	"github.com/spf13/cobra"
 )
 
@@ -294,7 +294,7 @@ func newRollbackCommand(options *globalOptions) *cobra.Command {
 }
 
 func newProjectCommand(options *globalOptions) *cobra.Command {
-	command := &cobra.Command{Use: "project", Short: "Manage Agent Studio projects"}
+	command := &cobra.Command{Use: "project", Short: "Manage Artifact Studio projects"}
 
 	listCmd := &cobra.Command{
 		Use: "list", Short: "List projects", Args: cobra.NoArgs,

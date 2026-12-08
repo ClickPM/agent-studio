@@ -5,10 +5,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/agent-studio/studio/internal/conformance"
-	"github.com/agent-studio/studio/internal/registry"
-	"github.com/agent-studio/studio/internal/store"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/conformance"
+	"github.com/artifact-studio/studio/internal/registry"
+	"github.com/artifact-studio/studio/internal/store"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 func TestSupportsDesignSystemTypes(t *testing.T) {

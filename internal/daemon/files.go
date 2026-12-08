@@ -13,9 +13,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/agent-studio/studio/internal/types"
-	"github.com/agent-studio/studio/internal/versioning"
-	"github.com/agent-studio/studio/internal/webui"
+	"github.com/artifact-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/versioning"
+	"github.com/artifact-studio/studio/internal/webui"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -223,7 +223,7 @@ func (s *Server) serveSPAShell(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Studio</title></head><body><main><h1>Agent Studio</h1><p>The daemon is running. The web workbench has not been built into this binary.</p><p>Use <code>studio serve --open</code> or run <code>./scripts/verify.sh</code> to embed the production UI.</p></main></body></html>`))
+	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Artifact Studio</title></head><body><main><h1>Artifact Studio</h1><p>The daemon is running. The web workbench has not been built into this binary.</p><p>Use <code>studio serve --open</code> or run <code>./scripts/verify.sh</code> to embed the production UI.</p></main></body></html>`))
 }
 
 func (s *Server) serveUIAsset(w http.ResponseWriter, r *http.Request) {

@@ -1,4 +1,4 @@
-// Package mcpproxy implements Agent Studio's stdio MCP thin client.
+// Package mcpproxy implements Artifact Studio's stdio MCP thin client.
 // It discovers tool definitions and instructions exclusively from the upstream
 // Streamable HTTP /mcp endpoint, and intercepts only local-machine concerns:
 // local_path blob uploads, save_to export/snapshot downloads, and local
@@ -16,7 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/agent-studio/studio/internal/client"
+	"github.com/artifact-studio/studio/internal/client"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -164,7 +164,7 @@ func New(ctx context.Context, cfg Config) (*Proxy, error) {
 
 	serverName := initRes.ServerInfo.Name
 	if serverName == "" {
-		serverName = "agent-studio"
+		serverName = "artifact-studio"
 	}
 	serverVersion := initRes.ServerInfo.Version
 	if serverVersion == "" {

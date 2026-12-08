@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/agent-studio/studio/internal/guides"
+	"github.com/artifact-studio/studio/internal/guides"
 )
 
 func TestS7QuickstartHTTPAndMCPParity(t *testing.T) {

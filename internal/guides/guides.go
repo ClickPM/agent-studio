@@ -1,5 +1,5 @@
 // Package guides embeds authoritative authoring guides for every built-in
-// Agent Studio artifact type.
+// Artifact Studio artifact type.
 package guides
 
 import (
@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 //go:embed *.md

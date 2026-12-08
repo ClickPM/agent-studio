@@ -1,4 +1,4 @@
-// Package registry owns Agent Studio's artifact type catalogue and the
+// Package registry owns Artifact Studio's artifact type catalogue and the
 // filesystem scaffolding for each supported type.
 package registry
 
@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 // Registry is safe for concurrent readers. Custom types can be reloaded while

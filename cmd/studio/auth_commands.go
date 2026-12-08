@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/client"
+	"github.com/artifact-studio/studio/internal/client"
 	"github.com/spf13/cobra"
 )
 

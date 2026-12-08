@@ -84,16 +84,16 @@ printf '<!doctype html><html><head><link rel="stylesheet" href="project/tokens.c
   sleep 2
   jq -cn --arg id "$DECK" --arg s "$ACC_TMP/out/deck.pptx" '{jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"studio_export",arguments:{artifact_id:$id,format:"pptx",save_to:$s}}}'
   sleep 5
-} | HOME="$OTHER_HOME" "$ACC_BIN" --home "$OTHER_HOME/.agent-studio" mcp --server "$PUBLIC" --token-file "$ACC_TMP/codex.token" >"$ACC_TMP/codex.out" 2>"$ACC_TMP/codex.err" || true
+} | HOME="$OTHER_HOME" "$ACC_BIN" --home "$OTHER_HOME/.artifact-studio" mcp --server "$PUBLIC" --token-file "$ACC_TMP/codex.token" >"$ACC_TMP/codex.out" 2>"$ACC_TMP/codex.err" || true
 ACC_LOGS+=("$ACC_TMP/codex.err")
 jq -s -e 'map(select(.id==2 or .id==3)) | length == 2 and all(.result.isError != true)' "$ACC_TMP/codex.out" >/dev/null || acc_fail "thin-client agent failed: $(cat "$ACC_TMP/codex.out")"
 LANDING=$(jq -s -r 'map(select(.id==2)) | .[0].result.content[0].text | fromjson | .artifact.id' "$ACC_TMP/codex.out")
 unzip -tq "$ACC_TMP/out/deck.pptx" >/dev/null || acc_fail "pptx export saved by the thin client is not a valid archive"
-[ ! -e "$OTHER_HOME/.agent-studio/studio.db" ] || acc_fail "thin client created a local database"
+[ ! -e "$OTHER_HOME/.artifact-studio/studio.db" ] || acc_fail "thin client created a local database"
 
 # agent C: CLI over HTTP; sheets via CSV import, conflicting write, rollback
 TOKEN="$PI"
-SHEET=$("$ACC_BIN" --home "$OTHER_HOME/.agent-studio" --server "$PUBLIC" --token "$PI" create sheets --title "Launch Budget" --project launch --json | jq -er .artifact.id) || acc_fail "CLI create sheets --project"
+SHEET=$("$ACC_BIN" --home "$OTHER_HOME/.artifact-studio" --server "$PUBLIC" --token "$PI" create sheets --title "Launch Budget" --project launch --json | jq -er .artifact.id) || acc_fail "CLI create sheets --project"
 api_json POST "/api/artifacts/$SHEET/sheets/import-csv" "$(jq -n --rawfile c "$ACC_TMP/budget.csv" '{csv:$c, sheetName:"Budget"}')" -H 'X-Studio-Agent: pi/1.0'
 [ "${HTTP_STATUS:0:1}" = "2" ] || acc_fail "CSV import HTTP $HTTP_STATUS: $(body)"
 assert_eq "$(db "SELECT kind || ':' || token_name || ':' || agent_label FROM versions WHERE artifact_id = '$SHEET' ORDER BY number DESC LIMIT 1;")" "csv_import:win/pi:pi/1.0" "CSV import attribution"

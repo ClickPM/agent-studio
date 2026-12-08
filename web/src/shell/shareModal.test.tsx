@@ -79,21 +79,20 @@ describe('ShareModal', () => {
       await Promise.resolve();
     });
 
-    // List row for the existing view share carries the "View" kind badge.
+    // List row for the existing view share carries the "查看" kind badge.
     const rowsBefore = Array.from(document.body.querySelectorAll('.share-row'));
     const peopleRow = rowsBefore.find((row) => row.textContent?.includes('People link'));
     expect(peopleRow).toBeTruthy();
     const peopleBadges = Array.from(peopleRow!.querySelectorAll('.ui-badge')).map((b) => b.textContent);
-    expect(peopleBadges).toContain('View');
+    expect(peopleBadges).toContain('查看');
 
     // Select the Agent type.
-    const typeSelect = document.body.querySelector('select[aria-label="Share type"]') as HTMLSelectElement;
-    expect(typeSelect).toBeTruthy();
+    const agentChoice = document.body.querySelector('[aria-label="分享类型"] [data-value="agent"]') as HTMLButtonElement;
+    expect(agentChoice).toBeTruthy();
     await act(async () => {
-      typeSelect.value = 'agent';
-      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      agentChoice.click();
     });
-    expect(typeSelect.value).toBe('agent');
+    expect(agentChoice.getAttribute('aria-checked')).toBe('true');
 
     // Submit the create form.
     const form = document.body.querySelector('form') as HTMLFormElement;
@@ -112,7 +111,7 @@ describe('ShareModal', () => {
     expect(String(postCalls[0][1]?.body)).toContain('"kind":"agent"');
 
     // Created agent URL and hint appear; a list row carries the "Agent" kind badge.
-    expect(document.body.textContent).toContain('New agent pull link (shown once)');
+    expect(document.body.textContent).toContain('新的 Agent 拉取链接（仅显示这一次）');
     expect(document.body.textContent).toContain('http://localhost:4810/api/share/tok-abc/pull');
     const rowsAfter = Array.from(document.body.querySelectorAll('.share-row'));
     const agentRow = rowsAfter.find((row) =>

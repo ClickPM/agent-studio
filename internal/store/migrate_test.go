@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/blobstore"
+	"github.com/artifact-studio/studio/internal/blobstore"
 	_ "modernc.org/sqlite"
 )
 

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Artifact Studio · Q4 复盘演示</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#f4f4f6}
+a{color:#2a55cf;text-decoration:none}a:hover{color:#1f3f9e}
+.tb{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;font-family:inherit;font-size:12px;font-weight:500;color:#424a58}
+.tool{width:32px;height:32px;border:0;border-radius:7px;background:transparent;display:grid;place-items:center;color:#424a58}
+</style>
+</helmet>
+<div style="min-height: 900px; display: flex; flex-direction: column; background: #f4f4f6; color: #151922; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+
+<header style="min-height: 52px; box-sizing: border-box; padding: 8px 14px; border-bottom: 1px solid #e3e5ea; background: #fff; display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+  <a href="Project.dc.html" aria-label="返回项目" style="width: 28px; height: 28px; border-radius: 7px; background: #151922; display: grid; place-items: center">
+    <img src="/_blob/67780a071c76067373aff4a5f8054648" alt="" style="width: 100%; height: 100%; display: block; border-radius: inherit">
+  </a>
+  <a href="Project.dc.html" style="color: #626a7a">品牌官网</a><span style="color: #a3a9b5">/</span>
+  <input aria-label="产物标题" value="Q4 复盘演示" style="width: 120px; height: 28px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; font: inherit; font-weight: 600; color: #151922">
+  <span style="padding: 1px 8px; border: 1px solid #c3d2fb; border-radius: 999px; background: #eef3ff; font-size: 12px; color: #2a55cf">幻灯片</span>
+  <span style="padding: 1px 8px; border: 1px solid #e3e5ea; border-radius: 999px; font-size: 12px; color: #424a58"><span style="font-family: ui-monospace, Menlo, monospace">v14</span> · claude-code · 2 分钟前</span>
+  <span style="display: inline-flex; align-items: center; gap: 6px; padding: 1px 4px 1px 8px; border: 1px solid #f0d6a4; border-radius: 999px; background: #fdf7ec; font-size: 12px; color: #8a5a07">设计系统 v10 → v12
+    <button type="button" style="height: 20px; padding: 0 8px; border: 0; border-radius: 999px; background: #8a5a07; color: #fff; font-family: inherit; font-size: 11px; font-weight: 600">同步</button></span>
+
+  <div style="margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+    <div role="group" aria-label="侧边面板" style="display: inline-flex; gap: 2px; padding: 2px; border: 1px solid #e3e5ea; border-radius: 8px; background: #fafafb">
+      <button type="button" class="tb" aria-pressed="true" style="background: #fff; color: #151922; box-shadow: 0 1px 2px rgba(21,25,34,.12)">版本历史</button>
+      <a href="Drawers.dc.html" class="tb">检查 <span style="padding: 0 6px; border-radius: 999px; background: #fdf0d9; color: #8a5a07; font: 600 10.5px ui-monospace, Menlo, monospace">2</span></a>
+      <a href="Drawers.dc.html" class="tb">评论 <span style="padding: 0 6px; border-radius: 999px; background: #e7ecfb; color: #2a55cf; font: 600 10.5px ui-monospace, Menlo, monospace">3</span></a>
+    </div>
+    <a href="Export.dc.html" style="height: 30px; box-sizing: border-box; display: inline-flex; align-items: center; padding: 0 12px; border: 1px solid #e3e5ea; border-radius: 7px; background: #fff; font-size: 13px; color: #151922">导出</a>
+    <a href="Share.dc.html" style="height: 30px; box-sizing: border-box; display: inline-flex; align-items: center; padding: 0 12px; border-radius: 7px; background: #3563e9; color: #fff; font-size: 13px; font-weight: 600">分享</a>
+    <span style="display: inline-flex; align-items: center; gap: 6px; padding-left: 8px; border-left: 1px solid #e3e5ea; font-size: 12px; color: #424a58"><span style="width: 7px; height: 7px; border-radius: 50%; background: #34c77b"></span>跟随中</span>
+  </div>
+</header>
+
+<div style="flex: 1; display: flex; flex-wrap: wrap; min-height: 0">
+  <section aria-label="画布" style="flex: 999 1 560px; min-width: 0; min-height: 560px; position: relative; display: flex; background-color: #eef0f3; background-image: radial-gradient(#cfd3da 1px, transparent 1px); background-size: 16px 16px">
+    <div role="toolbar" aria-label="画布工具" style="position: absolute; left: 14px; top: 14px; display: flex; flex-direction: column; gap: 2px; padding: 4px; border: 1px solid #e3e5ea; border-radius: 10px; background: #fff; box-shadow: 0 4px 16px rgba(21,25,34,.06)">
+      <button type="button" class="tool" aria-label="选择" style="background: #e7ecfb; color: #1f3f9e"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m4 4 7 17 2.5-7.5L21 11z"></path></svg></button>
+      <button type="button" class="tool" aria-label="画框"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 3v18M17 3v18M3 7h18M3 17h18"></path></svg></button>
+      <button type="button" class="tool" aria-label="文字"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 6V4h14v2M12 4v16M9 20h6"></path></svg></button>
+      <button type="button" class="tool" aria-label="形状"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"></rect></svg></button>
+      <button type="button" class="tool" aria-label="评论"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg></button>
+    </div>
+
+    <div style="margin: auto; width: min(720px, calc(100% - 120px)); padding: 40px 0">
+      <div style="aspect-ratio: 16 / 9; box-sizing: border-box; padding: 36px 40px; border-radius: 6px; background: #fff; box-shadow: 0 0 0 2px #5b8cff, 0 12px 40px rgba(21,25,34,.12); display: flex; flex-direction: column; gap: 14px">
+        <span style="font: 600 12px ui-monospace, Menlo, monospace; letter-spacing: .08em; color: #2a55cf">Q4 复盘 · 03</span>
+        <h2 style="margin: 0; font-size: 28px; line-height: 1.2">[演示文稿中的本页标题]</h2>
+        <div style="flex: 1; display: flex; align-items: flex-end; gap: 14px; padding-top: 10px; border-bottom: 1px solid #e3e5ea">
+          <span style="flex: 1; height: 38%; border-radius: 4px 4px 0 0; background: #d6e1fd"></span>
+          <span style="flex: 1; height: 52%; border-radius: 4px 4px 0 0; background: #b3c8fb"></span>
+          <span style="flex: 1; height: 66%; border-radius: 4px 4px 0 0; background: #8aaafa"></span>
+          <span style="flex: 1; height: 90%; border-radius: 4px 4px 0 0; background: #3563e9"></span>
+        </div>
+      </div>
+      <div style="display: flex; justify-content: space-between; margin-top: 10px; font-size: 12px; color: #626a7a"><span>第 3 页，共 12 页</span><span style="font-family: ui-monospace, Menlo, monospace">1920 × 1080</span></div>
+    </div>
+
+    <div style="position: absolute; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid #e3e5ea; border-radius: 8px; background: #fff; font: 12px ui-monospace, Menlo, monospace">
+      <button type="button" class="tool" aria-label="缩小" style="width: 26px; height: 26px">−</button><span style="padding: 0 6px">100%</span><button type="button" class="tool" aria-label="放大" style="width: 26px; height: 26px">+</button>
+    </div>
+  </section>
+
+  <aside aria-label="版本历史" style="flex: 0 0 320px; max-width: 100%; box-sizing: border-box; border-left: 1px solid #e3e5ea; background: #fff; display: flex; flex-direction: column">
+    <div style="padding: 14px 16px 10px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #eef0f3">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; color: #424a58">版本历史</h2>
+      <span style="font-size: 12px; color: #626a7a">共 14 个版本</span>
+    </div>
+    <div style="padding: 8px; display: flex; flex-direction: column; gap: 2px">
+      <sc-for list="{{versions}}" as="v" hint-placeholder-count="6">
+        <div style="display: flex; gap: 10px; padding: 9px 10px; border-radius: 8px; background: {{v.bg}}; border: 1px solid {{v.border}}">
+          <span style="font: 600 12px ui-monospace, Menlo, monospace; width: 30px; padding-top: 1px; color: {{v.numFg}}">{{v.n}}</span>
+          <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+            <span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{v.msg}}</span>
+            <span style="display: flex; gap: 8px; font-size: 12px; color: #626a7a"><span style="font-family: ui-monospace, Menlo, monospace">{{v.who}}</span><span>{{v.ts}}</span></span>
+          </span>
+          <span style="font: 11px ui-monospace, Menlo, monospace; white-space: nowrap; padding-top: 2px"><span style="color: #1d8150">{{v.add}}</span> <span style="color: #c03535">{{v.del}}</span></span>
+        </div>
+      </sc-for>
+    </div>
+    <div style="margin-top: auto; padding: 12px 16px; border-top: 1px solid #eef0f3; display: flex; gap: 8px">
+      <button type="button" style="flex: 1; height: 30px; border: 1px solid #e3e5ea; border-radius: 7px; background: #fff; font-family: inherit; font-size: 12px; color: #151922">对比 v13 ↔ v14</button>
+      <button type="button" style="flex: 1; height: 30px; border: 1px solid #e3e5ea; border-radius: 7px; background: #fff; font-family: inherit; font-size: 12px; color: #151922">回滚到此版本</button>
+    </div>
+  </aside>
+</div>
+
+<footer style="height: 28px; box-sizing: border-box; padding: 0 14px; border-top: 1px solid #e3e5ea; background: #fafafb; display: flex; align-items: center; gap: 16px; font-size: 12px; color: #626a7a">
+  <span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 6px; height: 6px; border-radius: 50%; background: #34c77b"></span>实时</span>
+  <span style="color: #8a5a07">2 条警告 · 对比度、裸色值</span>
+  <span style="margin-left: auto">已保存 v14 · <span style="font-family: ui-monospace, Menlo, monospace">project/deck.json</span></span>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    function v(n, msg, who, ts, add, del, cur) {
+      return { n: n, msg: msg, who: who, ts: ts, add: add, del: del,
+        bg: cur ? '#eef3ff' : 'transparent', border: cur ? '#c3d2fb' : 'transparent', numFg: cur ? '#2a55cf' : '#424a58' };
+    }
+    return {
+      versions: [
+        v('v14', '重做第 3 页图表', 'claude-code', '2 分钟前', '+38', '−12', true),
+        v('v13', '精简演讲备注', 'claude-code', '9 分钟前', '+6', '−21'),
+        v('v12', '采纳评论：标题改用首字母大写', '我', '1 小时前', '+2', '−2'),
+        v('v11', '新增附录页', 'codex', '3 小时前', '+120', '−0'),
+        v('v10', '同步设计系统 品牌令牌 v10', 'studio', '昨天', '+14', '−14'),
+        v('v9', '初版大纲', 'claude-code', '2 天前', '+212', '−0')
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

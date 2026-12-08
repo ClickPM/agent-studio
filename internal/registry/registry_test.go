@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/conformance"
-	"github.com/agent-studio/studio/internal/dc"
-	"github.com/agent-studio/studio/internal/registry"
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/conformance"
+	"github.com/artifact-studio/studio/internal/dc"
+	"github.com/artifact-studio/studio/internal/registry"
+	"github.com/artifact-studio/studio/internal/types"
 )
 
 func TestBuiltinRegistryHasNineTypes(t *testing.T) {

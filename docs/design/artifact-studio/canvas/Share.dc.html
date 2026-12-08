@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>弹窗 · 分享</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.lbl{font-size:12px;font-weight:600;color:#424a58}
+.seg{border:0;padding:4px 11px;border-radius:6px;background:transparent;font-family:inherit;font-size:12px;font-weight:500;color:#424a58}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+</style>
+</helmet>
+<div style="width: 720px; height: 760px; box-sizing: border-box; padding: 40px 60px; display: flex; align-items: center; justify-content: center; background: #9a9da5; color: #151922; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+  <section role="dialog" aria-label="分享" style="width: 600px; box-sizing: border-box; padding: 22px 24px; border: 1px solid #e3e5ea; border-radius: 14px; background: #fff; box-shadow: 0 24px 60px rgba(21,25,34,.22); display: flex; flex-direction: column; gap: 16px">
+    <header style="display: flex; align-items: flex-start; gap: 12px">
+      <div style="flex: 1">
+        <h2 style="margin: 0; font-size: 17px; font-weight: 650">分享「Q4 复盘演示」</h2>
+        <p style="margin: 2px 0 0; color: #626a7a">链接只读，随时可以吊销。完整链接只在创建时显示一次。</p>
+      </div>
+      <button type="button" aria-label="关闭" style="width: 28px; height: 28px; border: 0; border-radius: 7px; background: #f0f1f4; display: grid; place-items: center; color: #424a58"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+    </header>
+
+    <div role="radiogroup" aria-label="链接类型" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+      <button type="button" role="radio" aria-checked="true" style="padding: 10px 12px; border: 1px solid #8eabf5; border-radius: 9px; background: #f5f8ff; box-shadow: 0 0 0 3px #e7ecfb; text-align: left; font-family: inherit; color: #151922"><strong style="display: block">查看链接</strong><span style="font-size: 12px; color: #626a7a">给同事在浏览器中只读查看</span></button>
+      <button type="button" role="radio" aria-checked="false" style="padding: 10px 12px; border: 1px solid #e3e5ea; border-radius: 9px; background: #fff; text-align: left; font-family: inherit; color: #151922"><strong style="display: block">Agent 拉取链接</strong><span style="font-size: 12px; color: #626a7a">给对方的 Agent 下载文件、压缩包与导出</span></button>
+    </div>
+
+    <div style="display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap">
+      <div style="display: flex; flex-direction: column; gap: 6px"><span class="lbl">有效期</span>
+        <div role="radiogroup" aria-label="有效期" style="display: inline-flex; gap: 2px; padding: 2px; border: 1px solid #e3e5ea; border-radius: 8px; background: #fff">
+          <button type="button" class="seg" role="radio" aria-checked="false">永久</button>
+          <button type="button" class="seg" role="radio" aria-checked="false">24 小时</button>
+          <button type="button" class="seg" role="radio" aria-checked="true" style="background: #f0f1f4; color: #151922">7 天</button>
+          <button type="button" class="seg" role="radio" aria-checked="false">30 天</button>
+        </div></div>
+      <label style="flex: 1 1 140px; display: flex; flex-direction: column; gap: 6px"><span class="lbl">备注（可选）</span>
+        <input value="设计评审" style="height: 32px; box-sizing: border-box; padding: 0 10px; border: 1px solid #e3e5ea; border-radius: 7px; font: inherit; color: #151922"></label>
+      <button type="button" style="height: 32px; padding: 0 14px; border: 0; border-radius: 7px; background: #3563e9; color: #fff; font-family: inherit; font-size: 13px; font-weight: 600">创建链接</button>
+    </div>
+
+    <div role="status" style="display: flex; align-items: center; gap: 10px; padding: 11px 12px; border: 1px solid #b7e4cb; border-radius: 9px; background: #f0faf4">
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+        <strong style="font-size: 12px; color: #1d8150">新的查看链接（仅显示这一次）</strong>
+        <span class="mono" style="font-size: 12px; color: #151922; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">http://127.0.0.1:4810/s/k2Vq8xR3mN7pL0aZ4tY9</span>
+      </div>
+      <button type="button" style="height: 28px; padding: 0 11px; border: 1px solid #b7e4cb; border-radius: 7px; background: #fff; font-family: inherit; font-size: 12px; color: #1d8150">复制</button>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 13px; font-weight: 600; color: #424a58">已创建的链接</h3>
+      <div style="border: 1px solid #e3e5ea; border-radius: 10px; overflow: hidden">
+        <sc-for list="{{links}}" as="l" hint-placeholder-count="3">
+          <div style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #eef0f3">
+            <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+              <span style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+                <strong>{{l.label}}</strong>
+                <span class="mono" style="font-size: 11px; color: #626a7a">…{{l.hint}}</span>
+                <span style="padding: 0 7px; border: 1px solid #e3e5ea; border-radius: 999px; font-size: 11px; color: #424a58">{{l.kind}}</span>
+                <span style="padding: 0 7px; border: 1px solid {{l.sb}}; border-radius: 999px; background: {{l.sbg}}; font-size: 11px; color: {{l.sf}}">{{l.status}}</span>
+              </span>
+              <span style="font-size: 12px; color: #626a7a">{{l.meta}}</span>
+            </div>
+            <button type="button" disabled="{{l.dead}}" style="height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; font-family: inherit; font-size: 12px; color: {{l.btnFg}}">吊销</button>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":720,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    var ok = ['#b7e4cb', '#f0faf4', '#1d8150'], exp = ['#f0d6a4', '#fdf7ec', '#8a5a07'], rev = ['#f3c4c4', '#fdf1f1', '#b02f2f'];
+    function l(label, hint, kind, status, tone, meta, dead) {
+      return { label: label, hint: hint, kind: kind, status: status, sb: tone[0], sbg: tone[1], sf: tone[2], meta: meta, dead: !!dead, btnFg: dead ? '#a3a9b5' : '#b02f2f' };
+    }
+    return {
+      links: [
+        l('设计评审', 'tY9', '查看', '有效', ok, '刚刚创建 · 7 天后过期'),
+        l('给运营的 Agent', 'Qm2', 'Agent', '有效', ok, '2 天前创建 · 永久有效'),
+        l('11 月周会', 'a8K', '查看', '已过期', exp, '3 周前创建 · 11 月 23 日过期', true)
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

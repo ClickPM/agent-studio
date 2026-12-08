@@ -1,4 +1,4 @@
-# Agent Studio
+# Artifact Studio
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -8,10 +8,10 @@ Single-binary Go daemon, Streamable HTTP & stdio MCP platform, and embedded Reac
 
 ## Overview
 
-Agent Studio lets one or more AI agents on any machine collaborate on a single artifact workspace while you watch a live canvas in your browser:
+Artifact Studio lets one or more AI agents on any machine collaborate on a single artifact workspace while you watch a live canvas in your browser:
 
 - **Versioned artifacts in projects**: Organize multiple artifact types under a project (`default` or custom slugs). Every write creates an immutable version with token and agent attribution, full file manifests, content-addressed blob storage, diffs, and one-click rollback.
-- **Live canvas & follow mode**: Watch artifacts appear and update in real time over WebSocket as agents publish or edit. In local mode, Agent Studio can automatically open your browser on the first agent write; when a workbench tab is open with Follow enabled, it navigates smoothly to the latest write.
+- **Live canvas & follow mode**: Watch artifacts appear and update in real time over WebSocket as agents publish or edit. In local mode, Artifact Studio can automatically open your browser on the first agent write; when a workbench tab is open with Follow enabled, it navigates smoothly to the latest write.
 - **9 artifact types + first-class Design Systems**: Built-in support for `design`, `design-system`, `slides`, `whiteboard`, `docs`, `sheets`, `data`, `motion`, and `page` (plus custom types via `studio types from`). Attach a project-wide default Design System so new artifacts inherit tokens automatically, track outdated versions, and validate contrast, raw colors, baseline UI, and missing assets on every write.
 - **Zero local skill dependency**: MCP instructions (`initialize`), authoring guides (`studio_quickstart`), and typed `studio_*` schemas are delivered directly by the server.
 - **Single binary for local and remote use**: Run locally on `127.0.0.1:4810` or deploy remotely behind a TLS reverse proxy (or Docker) with isolated content-origin sandboxing.
@@ -74,9 +74,9 @@ Pass `--open` to open the workbench immediately in your browser, or `--open-brow
 What happens on first run:
 
 - The daemon listens on `127.0.0.1:4810` (`--addr`) with public origin `http://127.0.0.1:4810` and isolated content origin `http://localhost:4810`.
-- Data is stored under `~/.agent-studio` (override with `--home` or `STUDIO_HOME`).
-- A bootstrap `admin` bearer token named `local` is generated and written to `~/.agent-studio/token` with permissions `0600`.
-- Runtime metadata (`url`, `contentUrl`, `addr`, `pid`, `mode`, `version`) is written to `~/.agent-studio/daemon.json` (the token is never stored in `daemon.json`).
+- Data is stored under `~/.artifact-studio` (override with `--home` or `STUDIO_HOME`).
+- A bootstrap `admin` bearer token named `local` is generated and written to `~/.artifact-studio/token` with permissions `0600`.
+- Runtime metadata (`url`, `contentUrl`, `addr`, `pid`, `mode`, `version`) is written to `~/.artifact-studio/daemon.json` (the token is never stored in `daemon.json`).
 
 ### Signing In to the Workbench
 
@@ -88,11 +88,11 @@ studio login
 studio login --no-open --next /
 ```
 
-Alternatively, visit `http://127.0.0.1:4810/login` and paste the token from `~/.agent-studio/token`.
+Alternatively, visit `http://127.0.0.1:4810/login` and paste the token from `~/.artifact-studio/token`.
 
 ### Auto-Start & Shutdown
 
-When you run local CLI commands or `studio mcp` without `--server`, Agent Studio connects to the running daemon from `<home>/daemon.json`. If no daemon is running, it automatically starts one with `--idle-timeout 30m` so it exits cleanly after 30 minutes without HTTP/WS traffic or connected workbench tabs.
+When you run local CLI commands or `studio mcp` without `--server`, Artifact Studio connects to the running daemon from `<home>/daemon.json`. If no daemon is running, it automatically starts one with `--idle-timeout 30m` so it exits cleanly after 30 minutes without HTTP/WS traffic or connected workbench tabs.
 
 Stop a running daemon gracefully at any time:
 
@@ -104,7 +104,7 @@ studio stop
 
 ## Remote Mode
 
-Remote mode hosts one shared Agent Studio instance for agents running across multiple machines. It requires **two distinct origins** behind a TLS reverse proxy (such as Caddy or Nginx) that preserves the incoming `Host` header:
+Remote mode hosts one shared Artifact Studio instance for agents running across multiple machines. It requires **two distinct origins** behind a TLS reverse proxy (such as Caddy or Nginx) that preserves the incoming `Host` header:
 
 - `--public-url` (or `STUDIO_PUBLIC_URL`): serves the workbench SPA, `/api/*`, `/ws`, `/mcp`, `/auth/login`, and signed `/dl/*` downloads.
 - `--content-url` (or `STUDIO_CONTENT_URL`): serves read-only, sandboxed artifact files under `/c/{cap}/{id}/v{n}/*` with no cookies.
@@ -113,7 +113,7 @@ Remote mode hosts one shared Agent Studio instance for agents running across mul
 studio serve \
   --mode remote \
   --addr 127.0.0.1:4810 \
-  --home /var/lib/agent-studio \
+  --home /var/lib/artifact-studio \
   --public-url https://studio.example.com \
   --content-url https://content.example.com
 ```
@@ -121,7 +121,7 @@ studio serve \
 On first start in remote mode, the daemon creates a bootstrap `admin` token named `admin` in `<home>/token` (`0600`). Issue dedicated `agent` tokens for each machine or client so version history attributes every write clearly:
 
 ```bash
-ADMIN_TOKEN=$(cat /var/lib/agent-studio/token)
+ADMIN_TOKEN=$(cat /var/lib/artifact-studio/token)
 
 studio --server https://studio.example.com --token "$ADMIN_TOKEN" \
   token create laptop/claude-code --role agent --json
@@ -154,14 +154,14 @@ Clients that support Streamable HTTP connect directly to `/mcp` with an `Authori
 ```bash
 export STUDIO_TOKEN="ast_your_agent_token"
 
-claude mcp add --transport http agent-studio https://studio.example.com/mcp \
+claude mcp add --transport http artifact-studio https://studio.example.com/mcp \
   --header "Authorization: Bearer $STUDIO_TOKEN"
 ```
 
 #### Codex (`~/.codex/config.toml`)
 
 ```toml
-[mcp_servers.agent-studio]
+[mcp_servers.artifact-studio]
 url = "https://studio.example.com/mcp"
 bearer_token_env_var = "STUDIO_TOKEN"
 ```
@@ -171,7 +171,7 @@ bearer_token_env_var = "STUDIO_TOKEN"
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "serverUrl": "https://studio.example.com/mcp",
       "headers": {
         "Authorization": "Bearer ast_your_agent_token"
@@ -186,7 +186,7 @@ bearer_token_env_var = "STUDIO_TOKEN"
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "type": "http",
       "url": "https://studio.example.com/mcp",
       "headers": {
@@ -210,7 +210,7 @@ studio mcp [--server URL] [--token-file PATH] [--agent NAME] [--prefer-embedded]
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "command": "studio",
       "args": [
         "mcp",
@@ -228,7 +228,7 @@ studio mcp [--server URL] [--token-file PATH] [--agent NAME] [--prefer-embedded]
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "command": "studio",
       "args": ["mcp"]
     }
@@ -242,7 +242,7 @@ studio mcp [--server URL] [--token-file PATH] [--agent NAME] [--prefer-embedded]
 
 ## The `studio_*` MCP Workflow
 
-When an agent initializes an MCP session, Agent Studio sends authoritative workflow instructions in `initialize.result.instructions` along with typed schemas for all 18 `studio_*` tools — no local skill files are needed.
+When an agent initializes an MCP session, Artifact Studio sends authoritative workflow instructions in `initialize.result.instructions` along with typed schemas for all 18 `studio_*` tools — no local skill files are needed.
 
 ### Standard Authoring Loop
 
@@ -287,7 +287,7 @@ Every CLI command talks to the daemon over HTTP (except `types` and `skill`, whi
 
 | Flag | Env Var | Description |
 | :--- | :--- | :--- |
-| `--home <dir>` | `STUDIO_HOME` | Studio home directory (default `~/.agent-studio`) |
+| `--home <dir>` | `STUDIO_HOME` | Studio home directory (default `~/.artifact-studio`) |
 | `--addr <host:port>` | — | Local daemon listen/target address (default `127.0.0.1:4810`, or `0.0.0.0:4810` for `serve --mode remote`) |
 | `--server <url>` | — | Daemon base URL (overrides `--addr`; required for remote servers) |
 | `--token <token>` | `STUDIO_TOKEN` | Bearer token for authentication |
@@ -382,10 +382,10 @@ Authenticated users (`admin` or `agent` role) can create read-only share links f
 
 ## Data Layout (`--home`)
 
-All persistent state lives under `--home` (default `~/.agent-studio`):
+All persistent state lives under `--home` (default `~/.artifact-studio`):
 
 ```text
-~/.agent-studio/
+~/.artifact-studio/
 ├── studio.db                     # SQLite database (WAL, schema v2) — opened exclusively by the daemon
 ├── daemon.lock                   # Exclusive process lock preventing split-brain daemons
 ├── daemon.json                   # Runtime URLs, addr, pid, mode, version (never contains tokens)
@@ -408,7 +408,7 @@ All persistent state lives under `--home` (default `~/.agent-studio`):
 Upgrading an existing v1 `--home` directory is automatic:
 
 1. **Pre-migration backup**: When the v2 daemon opens a v1 database, it first creates a consistent snapshot at `<home>/backups/studio-v1-<timestamp>.db` using `VACUUM INTO`.
-2. **Transactional upgrade**: Inside a single SQLite transaction, Agent Studio creates the v2 tables, inserts the `default` project, hashes existing artifact files into `blobs/sha256/`, records `v1` (`kind: "migrate"`) for each artifact, migrates existing comments onto `v1`, and upgrades the schema to `user_version = 2`.
+2. **Transactional upgrade**: Inside a single SQLite transaction, Artifact Studio creates the v2 tables, inserts the `default` project, hashes existing artifact files into `blobs/sha256/`, records `v1` (`kind: "migrate"`) for each artifact, migrates existing comments onto `v1`, and upgrades the schema to `user_version = 2`.
 3. **Zero-copy working trees**: Artifacts already stored under `<home>/artifacts/<id>/` stay in place with no extra copy; artifacts from external directories are materialized into `<home>/artifacts/<id>/` while leaving the original directories untouched.
 4. **Safe quarantine (never silent deletion)**: Leftover v1 crash temp files (`.studio-write-*`, `.studio-tmp-*`, etc.), unsafe paths (control characters, backslashes, leading `.studio*`), and case/NFC-colliding paths are copied byte-for-byte with `fsync` into `<home>/migrations/v2-quarantine/<artifactId>/` **before** the transaction commits, then logged in `<home>/migrations/v2-report.json`.
 5. **Recovery**: If migration fails for any reason, the transaction rolls back and `studio.db` stays at v1 untouched. Downgrading from v2 back to v1 is not supported automatically; restore the backup from `<home>/backups/` instead.

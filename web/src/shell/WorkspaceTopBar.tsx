@@ -11,8 +11,9 @@ import {
 import { isUnauthorizedError } from '../api/client';
 import { useStudioStore } from '../store/studioStore';
 import type { VersionMetaRecord } from '../editors/types';
+import { BrandMark, typeLabel } from './brand';
 import { GlobalStatusControls } from './GlobalStatusControls';
-import { Badge, Button, Spinner, cx, formatRelativeDate } from './ui';
+import { Button, Spinner, cx, formatRelativeDate } from './ui';
 
 export function formatVersionBadgeText(versionNumber: number, meta: VersionMetaRecord | null): string {
   const parts = [`v${versionNumber}`];
@@ -24,6 +25,7 @@ export function formatVersionBadgeText(versionNumber: number, meta: VersionMetaR
 
 export function WorkspaceTopBar({
   onOpenProject,
+  onOpenHome,
   onToggleHistory,
   onOpenShare,
   historyOpen,
@@ -33,6 +35,7 @@ export function WorkspaceTopBar({
   onLogout,
 }: {
   onOpenProject: (slug: string) => void;
+  onOpenHome?: () => void;
   onToggleHistory: () => void;
   onOpenShare?: () => void;
   historyOpen: boolean;
@@ -87,6 +90,13 @@ export function WorkspaceTopBar({
   return (
     <header className="workspace-topbar">
       <div className="workspace-topbar-left">
+        {onOpenHome ? (
+          <button type="button" className="workspace-home" onClick={onOpenHome} aria-label="返回项目首页" title="返回项目首页">
+            <BrandMark size={28} />
+          </button>
+        ) : (
+          <BrandMark size={28} />
+        )}
         <Button
           data-testid="breadcrumb-project"
           variant="ghost"
@@ -94,120 +104,121 @@ export function WorkspaceTopBar({
           className="breadcrumb-project-btn"
           onClick={() => onOpenProject(project?.slug ?? 'default')}
         >
-          {project?.name ?? 'Default'}
+          {project?.name ?? '默认项目'}
         </Button>
-        <span className="topbar-sep" aria-hidden="true">/</span>
-        <div className="workspace-title-wrap">
-          <input
-            className="workspace-title"
-            aria-label="Artifact title"
-            value={title}
-            readOnly={readOnly}
-            onChange={(event) => setTitle(event.target.value)}
-            onBlur={() => void saveTitle()}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') event.currentTarget.blur();
-              if (event.key === 'Escape') {
-                setTitle(artifact.title);
-                event.currentTarget.blur();
-              }
-            }}
-          />
-          <div className="workspace-subtitle">
-            <Badge tone="accent">{spec?.name ?? artifact.type}</Badge>
+        <span className="breadcrumb-sep" aria-hidden="true">/</span>
+        <input
+          className="workspace-title"
+          aria-label="产物标题"
+          value={title}
+          readOnly={readOnly}
+          onChange={(event) => setTitle(event.target.value)}
+          onBlur={() => void saveTitle()}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') event.currentTarget.blur();
+            if (event.key === 'Escape') {
+              setTitle(artifact.title);
+              event.currentTarget.blur();
+            }
+          }}
+        />
+        <div className="workspace-meta">
+          <span className="type-pill">{typeLabel(artifact.type, spec?.name)}</span>
+          <span
+            data-testid="version-badge"
+            data-version={String(displayedVersionNumber)}
+            className="version-badge"
+          >
+            {formatVersionBadgeText(displayedVersionNumber, displayedVersionMeta)}
+          </span>
+          {ds ? (
             <span
-              data-testid="version-badge"
-              data-version={String(displayedVersionNumber)}
-              className="version-badge"
+              data-testid="ds-status"
+              data-outdated={ds.outdated ? 'true' : 'false'}
+              className={cx('ds-status-pill', ds.outdated && 'is-outdated')}
             >
-              {formatVersionBadgeText(displayedVersionNumber, displayedVersionMeta)}
-            </span>
-            {ds ? (
-              <span
-                data-testid="ds-status"
-                data-outdated={ds.outdated ? 'true' : 'false'}
-                className={cx('ds-status-pill', ds.outdated && 'is-outdated')}
-              >
-                <span>
-                  DS v{ds.installedVersion}
-                  {ds.outdated ? ` → v${ds.latestVersion}` : ` / v${ds.latestVersion}`}
-                </span>
-                {ds.outdated ? (
-                  <Button
-                    data-testid="ds-sync"
-                    variant="secondary"
-                    size="sm"
-                    disabled={syncingDS || readOnly}
-                    onClick={() => void handleSyncDS()}
-                  >
-                    {syncingDS ? <Spinner label="Syncing design system" /> : <RefreshCw size={12} aria-hidden="true" />}
-                    Sync
-                  </Button>
-                ) : null}
+              <span>
+                设计系统 v{ds.installedVersion}
+                {ds.outdated ? ` → v${ds.latestVersion}` : ` / v${ds.latestVersion}`}
               </span>
-            ) : null}
-          </div>
+              {ds.outdated ? (
+                <button
+                  type="button"
+                  data-testid="ds-sync"
+                  className="ds-sync-button"
+                  disabled={syncingDS || readOnly}
+                  onClick={() => void handleSyncDS()}
+                >
+                  {syncingDS ? <Spinner label="正在同步设计系统" /> : <RefreshCw size={12} aria-hidden="true" />}
+                  同步
+                </button>
+              ) : null}
+            </span>
+          ) : null}
         </div>
       </div>
       <div className="workspace-topbar-actions">
-        <Button
-          data-testid="history-toggle"
-          variant="ghost"
-          size="sm"
-          className={cx(historyOpen && 'is-active')}
-          aria-pressed={historyOpen ? 'true' : 'false'}
-          onClick={onToggleHistory}
-        >
-          <History size={15} aria-hidden="true" />
-          <span>History</span>
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          className={cx(store.checkOpen && 'is-active')}
-          onClick={() =>
-            void store.runCheck().catch((cause) => {
-              if (!isUnauthorizedError(cause)) {
-                store.setError(cause instanceof Error ? cause.message : String(cause));
-              }
-            })
-          }
-          disabled={store.checking}
-          aria-label={`Run conformance check${errors ? `, ${errors} errors` : ''}${warnings ? `, ${warnings} warnings` : ''}`}
-        >
-          {store.checking ? (
-            <Spinner label="Checking" />
-          ) : errors ? (
-            <AlertTriangle size={15} aria-hidden="true" />
-          ) : (
-            <CheckCircle2 size={15} aria-hidden="true" />
-          )}
-          <span>Check</span>
-          {errors + warnings > 0 ? (
-            <span className={cx('count-badge', errors ? 'is-error' : 'is-warning')}>{errors + warnings}</span>
-          ) : null}
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          className={cx(store.commentsOpen && 'is-active')}
-          onClick={() => store.setDrawer('comments', !store.commentsOpen)}
-          aria-label={`Toggle comments, ${openComments} open`}
-        >
-          <MessageSquare size={15} aria-hidden="true" />
-          <span>Comments</span>
-          {openComments ? <span className="count-badge">{openComments}</span> : null}
-        </Button>
+        <div className="segmented-control workspace-panels" role="group" aria-label="面板">
+          <button
+            type="button"
+            data-testid="history-toggle"
+            className={cx(historyOpen && 'is-active')}
+            aria-pressed={historyOpen ? 'true' : 'false'}
+            onClick={onToggleHistory}
+          >
+            <History size={14} aria-hidden="true" />
+            <span className="panel-label">版本历史</span>
+          </button>
+          <button
+            type="button"
+            className={cx(store.checkOpen && 'is-active')}
+            aria-pressed={store.checkOpen ? 'true' : 'false'}
+            onClick={() =>
+              void store.runCheck().catch((cause) => {
+                if (!isUnauthorizedError(cause)) {
+                  store.setError(cause instanceof Error ? cause.message : String(cause));
+                }
+              })
+            }
+            disabled={store.checking}
+            aria-label={`运行合规检查${errors ? `，${errors} 个错误` : ''}${warnings ? `，${warnings} 个警告` : ''}`}
+          >
+            {store.checking ? (
+              <Spinner label="正在检查" />
+            ) : errors ? (
+              <AlertTriangle size={14} aria-hidden="true" />
+            ) : (
+              <CheckCircle2 size={14} aria-hidden="true" />
+            )}
+            <span className="panel-label">检查</span>
+            {errors + warnings > 0 ? (
+              <span className={cx('count-badge', errors ? 'is-error' : 'is-warning')}>{errors + warnings}</span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            className={cx(store.commentsOpen && 'is-active')}
+            aria-pressed={store.commentsOpen ? 'true' : 'false'}
+            onClick={() => store.setDrawer('comments', !store.commentsOpen)}
+            aria-label={`评论，${openComments} 条待处理`}
+          >
+            <MessageSquare size={14} aria-hidden="true" />
+            <span className="panel-label">评论</span>
+            {openComments ? <span className="count-badge is-accent">{openComments}</span> : null}
+          </button>
+        </div>
         <Button variant="secondary" size="sm" onClick={() => store.setDrawer('export', true)}>
-          <Download size={15} aria-hidden="true" /> Export
+          <Download size={14} aria-hidden="true" />
+          <span className="panel-label">导出</span>
         </Button>
         {onOpenShare ? (
-          <Button data-testid="share-button" variant="secondary" size="sm" onClick={onOpenShare}>
-            <Share2 size={15} aria-hidden="true" />
-            <span>Share</span>
+          <Button data-testid="share-button" variant="primary" size="sm" onClick={onOpenShare}>
+            <Share2 size={14} aria-hidden="true" />
+            <span className="panel-label">分享</span>
           </Button>
         ) : null}
-        <GlobalStatusControls onLogout={onLogout} />
+        <span className="topbar-divider" aria-hidden="true" />
+        <GlobalStatusControls onLogout={onLogout} showConnection />
       </div>
     </header>
   );

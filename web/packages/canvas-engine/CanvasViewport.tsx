@@ -372,7 +372,7 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
               </button>
               <button
                 type="button"
-                aria-label={`Play ${artboard.title}`}
+                aria-label={`播放 ${artboard.title}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   playArtboard(artboard);
@@ -402,7 +402,7 @@ export const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportPro
                 else commentRefs.current.delete(comment.id);
               }}
               type="button"
-              aria-label={comment.body ? `Comment: ${comment.body}` : 'Open comment'}
+              aria-label={comment.body ? `评论：${comment.body}` : '打开评论'}
               title={comment.body || comment.author}
               data-comment-status={comment.status}
               data-drag-area={comment.width || comment.height ? 'true' : undefined}

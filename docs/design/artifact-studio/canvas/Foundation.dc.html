@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Artifact Studio · 设计规范</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#f4f4f6}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.card{border:1px solid #e3e5ea;border-radius:10px;background:#fff;padding:20px;display:flex;flex-direction:column;gap:16px}
+.h2{margin:0;font-size:15px;font-weight:650}
+.cap{font-size:12px;color:#626a7a}
+.ti{display:block;width:22px;height:22px;background:currentColor;-webkit-mask-position:center;-webkit-mask-size:contain;-webkit-mask-repeat:no-repeat;mask-position:center;mask-size:contain;mask-repeat:no-repeat}
+.ti-design{-webkit-mask-image:url(/_blob/1fc9e778ba21faf0bf336d9622b9624c);mask-image:url(/_blob/1fc9e778ba21faf0bf336d9622b9624c)}
+.ti-ds{-webkit-mask-image:url(/_blob/696ddb9ec34f45b4c144976addbbc2e5);mask-image:url(/_blob/696ddb9ec34f45b4c144976addbbc2e5)}
+.ti-slides{-webkit-mask-image:url(/_blob/c924fb7b87259020683904bb45cfe3a0);mask-image:url(/_blob/c924fb7b87259020683904bb45cfe3a0)}
+.ti-whiteboard{-webkit-mask-image:url(/_blob/89935225b34537856264b64061012950);mask-image:url(/_blob/89935225b34537856264b64061012950)}
+.ti-docs{-webkit-mask-image:url(/_blob/2f88586f37a1e7ca286cb44d88070b58);mask-image:url(/_blob/2f88586f37a1e7ca286cb44d88070b58)}
+.ti-sheets{-webkit-mask-image:url(/_blob/3e55f2bec8c644a4a810324b9633ba3e);mask-image:url(/_blob/3e55f2bec8c644a4a810324b9633ba3e)}
+.ti-data{-webkit-mask-image:url(/_blob/9ec4e842005e6dba6086845b4c728e3e);mask-image:url(/_blob/9ec4e842005e6dba6086845b4c728e3e)}
+.ti-motion{-webkit-mask-image:url(/_blob/b0d2a3ef4b15f1d388a12af7c41e4243);mask-image:url(/_blob/b0d2a3ef4b15f1d388a12af7c41e4243)}
+.ti-page{-webkit-mask-image:url(/_blob/d095be31937b826b66834dbe548ed561);mask-image:url(/_blob/d095be31937b826b66834dbe548ed561)}
+</style>
+</helmet>
+<div style="min-height: 1420px; box-sizing: border-box; padding: 40px 32px 56px; background: #f4f4f6; color: #151922; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+<div style="max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px">
+
+  <header style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding-bottom: 18px; border-bottom: 1px solid #e3e5ea">
+    <span style="width: 44px; height: 44px; border-radius: 11px; background: #151922; display: grid; place-items: center">
+      <img src="/_blob/67780a071c76067373aff4a5f8054648" alt="" style="width: 100%; height: 100%; display: block; border-radius: inherit">
+    </span>
+    <div style="flex: 1 1 400px">
+      <h1 style="margin: 0; font-size: 24px; font-weight: 650">Artifact Studio 设计规范</h1>
+      <p style="margin: 2px 0 0; color: #626a7a">沿用 Magpie 的工具型视觉：浅色为默认，深色跟随系统；细分隔线、描边胶囊、分段切换、等宽数字。令牌前缀由 <span class="mono">--studio-*</span> 改为 <span class="mono">--as-*</span>。</p>
+    </div>
+    <span style="padding: 2px 9px; border: 1px solid #c3d2fb; border-radius: 999px; background: #eef3ff; color: #2a55cf; font-size: 12px">v0.1 草案</span>
+  </header>
+
+  <section class="card" aria-label="品牌与类型图标">
+    <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap"><h2 class="h2">品牌与类型图标</h2><span class="cap">由 DMIT GPT Image 2.5 生成；类型图标是透明线稿，用 CSS mask 按类型着色</span></div>
+    <div style="display: flex; flex-wrap: wrap; gap: 28px; align-items: center">
+      <div style="display: flex; align-items: center; gap: 14px; padding-right: 28px; border-right: 1px solid #eef0f3">
+        <span style="width: 72px; height: 72px; border-radius: 18px; background: #151922; display: block"><img src="/_blob/67780a071c76067373aff4a5f8054648" alt="Artifact Studio 标志" style="width: 100%; height: 100%; display: block; border-radius: inherit"></span>
+        <span style="display: flex; flex-direction: column; gap: 2px"><strong style="font-size: 16px">Artifact Studio</strong><span class="cap">层叠版本卡片 + Agent 星芒</span><span class="mono" style="font-size: 11px; color: #626a7a">brand-mark.png · 256px</span></span>
+      </div>
+      <div style="flex: 1 1 600px; display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 12px">
+        <sc-for list="{{icons}}" as="i" hint-placeholder-count="9">
+          <div style="display: flex; flex-direction: column; align-items: center; gap: 6px">
+            <span style="width: 44px; height: 44px; border-radius: 11px; background: {{i.tint}}; color: {{i.ink}}; display: grid; place-items: center"><span class="ti {{i.cls}}"></span></span>
+            <span style="font-size: 12px; color: #424a58">{{i.name}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" aria-label="颜色">
+    <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap"><h2 class="h2">颜色令牌</h2><span class="cap">每个色块左半为浅色值，右半为深色值</span></div>
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px">
+      <sc-for list="{{colors}}" as="c" hint-placeholder-count="12">
+        <div style="border: 1px solid #e3e5ea; border-radius: 9px; overflow: hidden">
+          <div style="display: flex; height: 52px"><span style="flex: 1; background: {{c.light}}"></span><span style="flex: 1; background: {{c.dark}}"></span></div>
+          <div style="padding: 8px 10px; display: flex; flex-direction: column; gap: 1px">
+            <strong style="font-size: 13px">{{c.name}}</strong>
+            <span class="mono" style="font-size: 11px; color: #424a58">{{c.token}}</span>
+            <span class="mono" style="font-size: 11px; color: #626a7a">{{c.light}} / {{c.dark}}</span>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+  </section>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 18px">
+    <section class="card" style="flex: 1 1 480px" aria-label="字体">
+      <h2 class="h2">字体与字号</h2>
+      <p class="cap" style="margin: 0">正文：-apple-system, PingFang SC, Microsoft YaHei；等宽：SF Mono / Menlo，用于版本号、slug、端口、时间戳与 diff 统计。</p>
+      <div style="display: flex; flex-direction: column">
+        <sc-for list="{{type}}" as="t" hint-placeholder-count="6">
+          <div style="display: flex; align-items: baseline; gap: 16px; padding: 9px 0; border-top: 1px solid #eef0f3">
+            <span class="mono" style="width: 92px; flex: none; font-size: 11px; color: #626a7a">{{t.spec}}</span>
+            <span style="flex: 1; font-size: {{t.size}}; font-weight: {{t.weight}}; font-family: {{t.family}}">{{t.sample}}</span>
+            <span class="cap">{{t.use}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </section>
+
+    <section class="card" style="flex: 1 1 560px" aria-label="组件">
+      <h2 class="h2">基础组件</h2>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
+        <button type="button" style="height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: #3563e9; color: #fff; font-family: inherit; font-size: 13px; font-weight: 600">主要按钮</button>
+        <button type="button" style="height: 32px; padding: 0 12px; border: 1px solid #e3e5ea; border-radius: 7px; background: #fff; font-family: inherit; font-size: 13px; color: #151922">次要按钮</button>
+        <button type="button" style="height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; font-family: inherit; font-size: 13px; color: #424a58">幽灵按钮</button>
+        <button type="button" style="height: 32px; padding: 0 12px; border: 1px solid #f3c4c4; border-radius: 7px; background: #fdf1f1; font-family: inherit; font-size: 13px; color: #b02f2f">删除</button>
+        <button type="button" disabled style="height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: #e3e5ea; font-family: inherit; font-size: 13px; color: #626a7a">禁用</button>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center">
+        <sc-for list="{{pills}}" as="p" hint-placeholder-count="5">
+          <span style="padding: 1px 8px; border: 1px solid {{p.border}}; border-radius: 999px; background: {{p.bg}}; color: {{p.fg}}; font-size: 12px">{{p.label}}</span>
+        </sc-for>
+        <span style="display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; font-size: 12px; color: #424a58"><span style="width: 7px; height: 7px; border-radius: 50%; background: #34c77b"></span>实时</span>
+        <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #424a58"><span style="width: 7px; height: 7px; border-radius: 50%; background: #c4c8d0"></span>离线</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center">
+        <div role="tablist" style="display: inline-flex; gap: 2px; padding: 2px; border: 1px solid #e3e5ea; border-radius: 8px; background: #fff">
+          <button type="button" role="tab" aria-selected="true" style="border: 0; padding: 3px 10px; border-radius: 6px; background: #f0f1f4; color: #151922; font-family: inherit; font-size: 12px; font-weight: 500">全部</button>
+          <button type="button" role="tab" aria-selected="false" style="border: 0; padding: 3px 10px; border-radius: 6px; background: transparent; color: #424a58; font-family: inherit; font-size: 12px; font-weight: 500">待处理</button>
+          <button type="button" role="tab" aria-selected="false" style="border: 0; padding: 3px 10px; border-radius: 6px; background: transparent; color: #424a58; font-family: inherit; font-size: 12px; font-weight: 500">已解决</button>
+        </div>
+        <label style="display: flex; flex-direction: column; gap: 4px; flex: 1 1 200px"><span style="font-size: 12px; font-weight: 600; color: #424a58">输入框</span>
+          <input placeholder="占位提示…" style="height: 32px; box-sizing: border-box; padding: 0 10px; border: 1px solid #e3e5ea; border-radius: 7px; font: inherit"></label>
+        <label style="display: flex; flex-direction: column; gap: 4px; flex: 1 1 200px"><span style="font-size: 12px; font-weight: 600; color: #424a58">聚焦态</span>
+          <input value="已聚焦" style="height: 32px; box-sizing: border-box; padding: 0 10px; border: 1px solid #8eabf5; border-radius: 7px; box-shadow: 0 0 0 3px #e7ecfb; outline: 0; font: inherit"></label>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; padding-top: 12px; border-top: 1px solid #eef0f3; font-size: 12px; color: #424a58">
+        <span>圆角 <span class="mono">6 · 7 · 8 · 10 · 14</span>（标签、按钮、分段、卡片、弹窗）</span>
+        <span>间距 <span class="mono">4 · 8 · 12 · 16 · 24</span></span>
+        <span>控件高 <span class="mono">28 · 32 · 38</span>（紧凑、默认、表单）</span>
+        <span>阴影仅用于浮层：<span class="mono">0 18 50 / 8%</span></span>
+      </div>
+    </section>
+  </div>
+
+  <section class="card" aria-label="术语表">
+    <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap"><h2 class="h2">界面术语表</h2><span class="cap">实现 i18n 时以此为准；品牌名、Agent 名、slug、文件路径保持英文</span></div>
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0 20px">
+      <sc-for list="{{terms}}" as="t" hint-placeholder-count="24">
+        <div style="display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid #eef0f3">
+          <span class="mono" style="font-size: 12px; color: #626a7a">{{t.en}}</span><strong style="font-weight: 600">{{t.zh}}</strong>
+        </div>
+      </sc-for>
+    </div>
+  </section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1420}}'>
+class Component extends DCLogic {
+  renderVals() {
+    function c(name, token, light, dark) { return { name: name, token: token, light: light, dark: dark }; }
+    function t(spec, size, weight, sample, use, mono) { return { spec: spec, size: size, weight: weight, sample: sample, use: use, family: mono ? 'ui-monospace, Menlo, monospace' : 'inherit' }; }
+    function p(label, border, bg, fg) { return { label: label, border: border, bg: bg, fg: fg }; }
+    var terms = [['Project','项目'],['Artifact','产物'],['Version','版本'],['Publish','发布'],['Edit','编辑'],['Roll back','回滚'],['Compare','对比'],['Design system','设计系统'],['Sync','同步'],['Check','检查'],['Comments','评论'],['Export','导出'],['Share','分享'],['Follow agent','跟随 Agent'],['Live','实时'],['Token','访问令牌'],['Design','设计稿'],['Slides','幻灯片'],['Whiteboard','白板'],['Docs','文档'],['Sheets','表格'],['Data','数据看板'],['Motion','动效'],['Page','网页']];
+    return {
+      colors: [
+        c('页面背景', '--as-bg', '#f4f4f6', '#0f1115'), c('侧栏', '--as-sidebar', '#fafafb', '#13161c'),
+        c('卡片', '--as-surface', '#ffffff', '#171a21'), c('分隔线', '--as-line', '#e3e5ea', '#262a33'),
+        c('主文字', '--as-ink', '#151922', '#eef1f7'), c('次文字', '--as-ink-2', '#424a58', '#b8c0cf'),
+        c('辅助文字', '--as-muted', '#626a7a', '#8a93a3'), c('强调', '--as-accent', '#3563e9', '#5b8cff'),
+        c('强调浅底', '--as-accent-soft', '#e7ecfb', '#1d2540'), c('成功', '--as-ok', '#1d8150', '#34c77b'),
+        c('警告', '--as-warn', '#8a5a07', '#e5a93c'), c('错误', '--as-err', '#c03535', '#ef5d5d')
+      ],
+      type: [
+        t('24 / 650', '24px', 650, '设计规范', '规范页标题'),
+        t('20 / 650', '20px', 650, '品牌官网', '页面标题'),
+        t('15 / 650', '15px', 650, '颜色令牌', '卡片标题'),
+        t('13 / 600', '13px', 600, '实时动态', '区块标题、表头'),
+        t('13 / 400', '13px', 400, '按项目归档的版本化产物', '正文'),
+        t('12 / 500', '12px', 500, 'v14 · 2 分钟前', '版本、时间戳', true)
+      ],
+      pills: [p('中性', '#e3e5ea', '#fff', '#424a58'), p('强调', '#c3d2fb', '#eef3ff', '#2a55cf'), p('发布 v14', '#b7e4cb', '#f0faf4', '#1d8150'), p('2 条警告', '#f0d6a4', '#fdf7ec', '#8a5a07'), p('已吊销', '#f3c4c4', '#fdf1f1', '#b02f2f')],
+      icons: [
+        ['设计稿', 'ti-design', '#f4edff', '#6a3fc2'], ['设计系统', 'ti-ds', '#ecf8f1', '#1d8150'], ['幻灯片', 'ti-slides', '#fdf3e6', '#8a5a07'],
+        ['白板', 'ti-whiteboard', '#fdf7d9', '#7a6200'], ['文档', 'ti-docs', '#f1f2f5', '#424a58'], ['表格', 'ti-sheets', '#eaf6ef', '#1d6b45'],
+        ['数据看板', 'ti-data', '#eaf6fb', '#1f6a8a'], ['动效', 'ti-motion', '#fdeef4', '#a3305f'], ['网页', 'ti-page', '#eef3ff', '#2a55cf']
+      ].map(function (x) { return { name: x[0], cls: x[1], tint: x[2], ink: x[3] }; }),
+      terms: terms.map(function (x) { return { en: x[0], zh: x[1] }; })
+    };
+  }
+}
+</script>
+</body>
+</html>

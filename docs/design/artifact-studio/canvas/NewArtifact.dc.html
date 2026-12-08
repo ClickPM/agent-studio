@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>弹窗 · 新建产物</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.lbl{font-size:12px;font-weight:600;color:#424a58}
+.ti{display:block;width:18px;height:18px;background:currentColor;-webkit-mask-position:center;-webkit-mask-size:contain;-webkit-mask-repeat:no-repeat;mask-position:center;mask-size:contain;mask-repeat:no-repeat}
+.ti-design{-webkit-mask-image:url(/_blob/1fc9e778ba21faf0bf336d9622b9624c);mask-image:url(/_blob/1fc9e778ba21faf0bf336d9622b9624c)}
+.ti-ds{-webkit-mask-image:url(/_blob/696ddb9ec34f45b4c144976addbbc2e5);mask-image:url(/_blob/696ddb9ec34f45b4c144976addbbc2e5)}
+.ti-slides{-webkit-mask-image:url(/_blob/c924fb7b87259020683904bb45cfe3a0);mask-image:url(/_blob/c924fb7b87259020683904bb45cfe3a0)}
+.ti-whiteboard{-webkit-mask-image:url(/_blob/89935225b34537856264b64061012950);mask-image:url(/_blob/89935225b34537856264b64061012950)}
+.ti-docs{-webkit-mask-image:url(/_blob/2f88586f37a1e7ca286cb44d88070b58);mask-image:url(/_blob/2f88586f37a1e7ca286cb44d88070b58)}
+.ti-sheets{-webkit-mask-image:url(/_blob/3e55f2bec8c644a4a810324b9633ba3e);mask-image:url(/_blob/3e55f2bec8c644a4a810324b9633ba3e)}
+.ti-data{-webkit-mask-image:url(/_blob/9ec4e842005e6dba6086845b4c728e3e);mask-image:url(/_blob/9ec4e842005e6dba6086845b4c728e3e)}
+.ti-motion{-webkit-mask-image:url(/_blob/b0d2a3ef4b15f1d388a12af7c41e4243);mask-image:url(/_blob/b0d2a3ef4b15f1d388a12af7c41e4243)}
+.ti-page{-webkit-mask-image:url(/_blob/d095be31937b826b66834dbe548ed561);mask-image:url(/_blob/d095be31937b826b66834dbe548ed561)}
+</style>
+</helmet>
+<div style="width: 720px; height: 700px; box-sizing: border-box; padding: 40px 60px; display: flex; align-items: center; justify-content: center; background: #9a9da5; color: #151922; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+  <section role="dialog" aria-label="新建产物" style="width: 600px; box-sizing: border-box; padding: 22px 24px; border: 1px solid #e3e5ea; border-radius: 14px; background: #fff; box-shadow: 0 24px 60px rgba(21,25,34,.22); display: flex; flex-direction: column; gap: 18px">
+    <header style="display: flex; align-items: flex-start; gap: 12px">
+      <div style="flex: 1">
+        <h2 style="margin: 0; font-size: 17px; font-weight: 650">新建产物</h2>
+        <p style="margin: 2px 0 0; color: #626a7a">在「品牌官网」中创建，Agent 之后可以继续写入新版本。</p>
+      </div>
+      <button type="button" aria-label="关闭" style="width: 28px; height: 28px; border: 0; border-radius: 7px; background: #f0f1f4; display: grid; place-items: center; color: #424a58"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+    </header>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <span class="lbl">类型</span>
+      <div role="radiogroup" aria-label="产物类型" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
+        <sc-for list="{{types}}" as="t" hint-placeholder-count="9">
+          <button type="button" role="radio" aria-checked="{{t.on}}" style="display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid {{t.border}}; border-radius: 9px; background: {{t.bg}}; box-shadow: {{t.ring}}; text-align: left; font-family: inherit; color: #151922">
+            <span style="width: 30px; height: 30px; flex: none; border-radius: 8px; background: {{t.tint}}; color: {{t.ink}}; display: grid; place-items: center"><span class="ti {{t.icon}}"></span></span>
+            <span style="display: flex; flex-direction: column; min-width: 0"><strong style="font-size: 13px">{{t.name}}</strong><span style="font-size: 12px; color: #626a7a">{{t.desc}}</span></span>
+          </button>
+        </sc-for>
+      </div>
+    </div>
+
+    <label style="display: flex; flex-direction: column; gap: 6px"><span class="lbl">标题</span>
+      <input value="Q1 规划演示" style="height: 36px; box-sizing: border-box; padding: 0 11px; border: 1px solid #8eabf5; border-radius: 8px; box-shadow: 0 0 0 3px #e7ecfb; outline: 0; font: inherit; color: #151922"></label>
+
+    <label style="display: flex; flex-direction: column; gap: 6px"><span class="lbl">设计系统</span>
+      <select style="height: 36px; box-sizing: border-box; padding: 0 10px; border: 1px solid #e3e5ea; border-radius: 8px; background: #fff; font: inherit; color: #151922"><option>使用项目默认 · 品牌令牌 v12</option><option>不使用</option></select>
+      <span style="font-size: 12px; color: #626a7a">幻灯片、设计稿、网页、数据看板和动效支持继承设计系统。</span></label>
+
+    <footer style="display: flex; justify-content: flex-end; gap: 8px; padding-top: 14px; border-top: 1px solid #eef0f3">
+      <button type="button" style="height: 32px; padding: 0 14px; border: 1px solid #e3e5ea; border-radius: 7px; background: #fff; font-family: inherit; font-size: 13px; color: #151922">取消</button>
+      <button type="button" style="height: 32px; padding: 0 14px; border: 0; border-radius: 7px; background: #3563e9; color: #fff; font-family: inherit; font-size: 13px; font-weight: 600">创建产物</button>
+    </footer>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":720,"height":700}}'>
+class Component extends DCLogic {
+  renderVals() {
+    var list = [
+      ['设计稿', '画板与原型', 'ti-design', '#f4edff', '#6a3fc2'], ['设计系统', '令牌与组件', 'ti-ds', '#ecf8f1', '#1d8150'], ['幻灯片', '演示文稿', 'ti-slides', '#fdf3e6', '#8a5a07'],
+      ['白板', '便签与连线', 'ti-whiteboard', '#fdf7d9', '#7a6200'], ['文档', '富文本协作', 'ti-docs', '#f1f2f5', '#424a58'], ['表格', '公式与图表', 'ti-sheets', '#eaf6ef', '#1d6b45'],
+      ['数据看板', '数据集与图表', 'ti-data', '#eaf6fb', '#1f6a8a'], ['动效', '时间轴动画', 'ti-motion', '#fdeef4', '#a3305f'], ['网页', 'HTML 页面', 'ti-page', '#eef3ff', '#2a55cf']
+    ];
+    return {
+      types: list.map(function (x) {
+        var on = x[0] === '幻灯片';
+        return { name: x[0], desc: x[1], icon: x[2], tint: x[3], ink: x[4], on: on ? 'true' : 'false',
+          border: on ? '#8eabf5' : '#e3e5ea', bg: on ? '#f5f8ff' : '#fff', ring: on ? '0 0 0 3px #e7ecfb' : 'none' };
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

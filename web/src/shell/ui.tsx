@@ -39,7 +39,7 @@ export function Badge({ children, tone = 'neutral', className }: { children: Rea
   return <span className={cx('ui-badge', `ui-badge-${tone}`, className)}>{children}</span>;
 }
 
-export function Spinner({ label = 'Loading' }: { label?: string }) {
+export function Spinner({ label = '加载中' }: { label?: string }) {
   return <span className="ui-spinner" role="status" aria-label={label}><LoaderCircle size={15} aria-hidden="true" /></span>;
 }
 
@@ -74,7 +74,7 @@ export function Modal({
             <h2>{title}</h2>
             {description ? <p>{description}</p> : null}
           </div>
-          <IconButton label="Close dialog" onClick={onClose}><X size={17} aria-hidden="true" /></IconButton>
+          <IconButton label="关闭" className="ui-modal-close" onClick={onClose}><X size={17} aria-hidden="true" /></IconButton>
         </header>
         {children}
       </section>
@@ -114,7 +114,7 @@ export function Drawer({
             <h2>{title}</h2>
             {subtitle ? <p>{subtitle}</p> : null}
           </div>
-          <IconButton label="Close panel" onClick={onClose}><X size={17} aria-hidden="true" /></IconButton>
+          <IconButton label="关闭" className="ui-modal-close" onClick={onClose}><X size={17} aria-hidden="true" /></IconButton>
         </header>
         <div className="ui-drawer-body">{children}</div>
         {footer ? <footer className="ui-drawer-footer">{footer}</footer> : null}
@@ -152,11 +152,55 @@ export function formatBytes(bytes: number): string {
 
 export function formatRelativeDate(value: string): string {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown';
+  if (Number.isNaN(date.getTime())) return '未知';
   const seconds = Math.round((date.getTime() - Date.now()) / 1000);
-  const formatter = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
-  if (Math.abs(seconds) < 60) return 'just now';
-  if (Math.abs(seconds) < 3600) return formatter.format(Math.round(seconds / 60), 'minute');
-  if (Math.abs(seconds) < 86400) return formatter.format(Math.round(seconds / 3600), 'hour');
-  return formatter.format(Math.round(seconds / 86400), 'day');
+  const future = seconds > 0;
+  const abs = Math.abs(seconds);
+  const suffix = future ? '后' : '前';
+  if (abs < 60) return future ? '即将' : '刚刚';
+  if (abs < 3600) return `${Math.round(abs / 60)} 分钟${suffix}`;
+  if (abs < 86400) return `${Math.round(abs / 3600)} 小时${suffix}`;
+  const days = Math.round(abs / 86400);
+  if (days === 1) return future ? '明天' : '昨天';
+  if (days < 7) return `${days} 天${suffix}`;
+  return formatCalendarDate(date);
+}
+
+/** "11 月 28 日", with the year when it differs from the current one. */
+export function formatCalendarDate(date: Date): string {
+  const monthDay = `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  return date.getFullYear() === new Date().getFullYear() ? monthDay : `${date.getFullYear()} 年 ${monthDay}`;
+}
+
+export function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+  className,
+  testId,
+}: {
+  value: T;
+  options: { value: T; label: ReactNode; testValue?: string }[];
+  onChange: (value: T) => void;
+  label: string;
+  className?: string;
+  testId?: string;
+}) {
+  return (
+    <div className={cx('segmented-control', className)} role="group" aria-label={label} data-testid={testId}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          data-value={option.testValue ?? option.value}
+          aria-pressed={value === option.value}
+          className={cx(value === option.value && 'is-active')}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
 }

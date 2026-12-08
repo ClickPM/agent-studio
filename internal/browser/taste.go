@@ -78,7 +78,7 @@ func (c *Controller) TasteExtract(ctx context.Context, targetURL string) (TasteP
 	return profile, nil
 }
 
-// TasteToTokens converts a measured profile directly to Agent Studio's
+// TasteToTokens converts a measured profile directly to Artifact Studio's
 // tokens.json object shape. No source page CSS is copied verbatim; values are
 // normalized into named semantic tokens.
 func TasteToTokens(profile TasteProfile) map[string]any {
@@ -208,7 +208,7 @@ func TasteToTokens(profile TasteProfile) map[string]any {
 	return map[string]any{
 		"name": "Extracted Design System", "version": 1, "themes": map[string]any{"light": theme},
 		"contrastPairs": []any{map[string]any{"name": "body", "theme": "light", "foreground": "colors.foreground", "background": "colors.background", "size": "normal"}},
-		"metadata":      map[string]any{"sourceURL": profile.URL, "generatedBy": "agent-studio taste"},
+		"metadata":      map[string]any{"sourceURL": profile.URL, "generatedBy": "artifact-studio taste"},
 	}
 }
 

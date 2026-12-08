@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/agent-studio/studio/internal/client"
+	"github.com/artifact-studio/studio/internal/client"
 	"github.com/spf13/cobra"
 )
 
@@ -61,7 +61,7 @@ func newGCCommand(options *globalOptions) *cobra.Command {
 func newStopCommand(options *globalOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "stop",
-		Short: "Gracefully stop the running Agent Studio daemon",
+		Short: "Gracefully stop the running Artifact Studio daemon",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return withClient(cmd.Context(), options, func(ctx context.Context, c *client.Client) error {

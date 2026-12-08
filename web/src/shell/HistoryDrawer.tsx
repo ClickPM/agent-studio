@@ -10,8 +10,10 @@ import {
   flattenDiffFiles,
   groupVersions,
   type DiffFileEntry,
+  type DiffFileStatus,
   type DiffLineRow,
 } from './historyUtils';
+import { actionLabel } from './brand';
 import { Badge, Button, IconButton, Spinner, cx, formatBytes, formatRelativeDate } from './ui';
 
 interface FileDiffViewState {
@@ -23,6 +25,12 @@ interface FileDiffViewState {
   newSize: number;
   rows: DiffLineRow[];
 }
+
+const DIFF_STATUS_LABELS: Record<DiffFileStatus, string> = {
+  added: '新增',
+  modified: '修改',
+  deleted: '删除',
+};
 
 export function HistoryDrawer({
   artifact,
@@ -338,7 +346,7 @@ export function HistoryDrawer({
           <input
             type="checkbox"
             data-testid="version-compare"
-            aria-label={`Compare version ${version.number}`}
+            aria-label={`对比 v${version.number}`}
             checked={isChecked}
             onClick={(event) => event.stopPropagation()}
             onChange={() => handleToggleCompare(version.number)}
@@ -347,16 +355,16 @@ export function HistoryDrawer({
         <div className="version-item-body">
           <div className="version-item-head">
             <strong className="version-item-num">v{version.number}</strong>
-            <Badge tone={version.kind === 'rollback' ? 'warning' : 'accent'}>{version.kind}</Badge>
-            {version.restoredFrom ? <span className="version-item-restored">from v{version.restoredFrom}</span> : null}
+            <Badge tone={version.kind === 'rollback' ? 'warning' : 'accent'}>{actionLabel(version.kind)}</Badge>
+            {version.restoredFrom ? <span className="version-item-restored">回滚自 v{version.restoredFrom}</span> : null}
             <span className="version-item-time">{formatRelativeDate(version.createdAt)}</span>
           </div>
-          <div className="version-item-message">
-            {version.message || `${version.kind} update`}
+          <div className={cx('version-item-message', !version.message && 'is-empty')}>
+            {version.message || '未填写版本说明'}
           </div>
           <div className="version-item-meta">
             <span>{identity || version.actor}</span>
-            <span className="version-item-counts">
+            <span className="version-item-counts" title={`新增 ${addedCount} · 修改 ${modifiedCount} · 删除 ${deletedCount} 个文件`}>
               <span className="diff-count-add">+{addedCount}</span>
               <span className="diff-count-mod">~{modifiedCount}</span>
               <span className="diff-count-del">-{deletedCount}</span>
@@ -368,19 +376,19 @@ export function HistoryDrawer({
   };
 
   return (
-    <aside data-testid="history-panel" className="history-panel" aria-label="Version history">
+    <aside data-testid="history-panel" className={cx('history-panel', (isCompareMode || selectedVersion !== null) && 'has-detail')} aria-label="版本历史">
       <header className="history-panel-header">
         <div>
-          <h2>Version history</h2>
-          <p>{store.activeVersions.length} versions · select one to inspect or check two to compare</p>
+          <h2>版本历史</h2>
+          <p>共 {store.activeVersions.length} 个版本 · 点选查看，勾选两个进行对比</p>
         </div>
-        <IconButton label="Close history" onClick={onClose}>
+        <IconButton label="关闭版本历史" onClick={onClose}>
           <X size={16} aria-hidden="true" />
         </IconButton>
       </header>
 
       <div className="history-panel-content">
-        <section className="history-list-pane" aria-label="Versions">
+        <section className="history-list-pane" aria-label="版本列表">
           {listError ? (
             <div className="inline-error" role="alert">
               {listError}
@@ -388,8 +396,8 @@ export function HistoryDrawer({
           ) : null}
           {loadingList && !store.activeVersions.length ? (
             <div className="history-loading">
-              <Spinner label="Loading versions" />
-              <span>Loading versions…</span>
+              <Spinner label="正在加载版本" />
+              <span>正在加载版本…</span>
             </div>
           ) : (
             <div className="version-list">
@@ -416,7 +424,7 @@ export function HistoryDrawer({
                         <ChevronRight size={14} aria-hidden="true" />
                       )}
                       <span className="version-group-title">
-                        v{entry.newestNumber}–v{entry.oldestNumber} · {entry.versions.length} versions
+                        v{entry.newestNumber}–v{entry.oldestNumber} · {entry.versions.length} 个版本
                       </span>
                       <span className="version-group-meta">
                         {identity} · {formatRelativeDate(newest.createdAt)}
@@ -442,7 +450,7 @@ export function HistoryDrawer({
                     })
                   }
                 >
-                  Load older versions
+                  加载更早的版本
                 </Button>
               ) : null}
             </div>
@@ -450,28 +458,28 @@ export function HistoryDrawer({
         </section>
 
         {isCompareMode || selectedVersion !== null ? (
-          <section className="history-detail-pane" aria-label="Version detail and diff">
+          <section className="history-detail-pane" aria-label="版本详情与差异">
             {isCompareMode ? (
               <header className="history-detail-header">
                 <div>
                   <h3>
-                    Comparing v{compareFrom} → v{compareTo}
+                    对比 v{compareFrom} → v{compareTo}
                   </h3>
-                  <p>Showing file changes between version {compareFrom} and version {compareTo}.</p>
+                  <p>显示 v{compareFrom} 与 v{compareTo} 之间的文件变更。</p>
                 </div>
                 <Button variant="ghost" size="sm" onClick={onClearSelection}>
-                  Clear
+                  清除
                 </Button>
               </header>
             ) : (
               <>
                 <header className="history-detail-header">
                   <div>
-                    <h3>Version v{selectedVersion}</h3>
+                    <h3>v{selectedVersion}</h3>
                     {selectedVersionMeta ? (
                       <p>
                         {[
-                          selectedVersionMeta.message || selectedVersionMeta.kind,
+                          selectedVersionMeta.message || actionLabel(selectedVersionMeta.kind),
                           selectedVersionMeta.tokenName,
                           selectedVersionMeta.agentLabel,
                         ]
@@ -488,16 +496,16 @@ export function HistoryDrawer({
                       onClick={() => setConfirmRestoreOpen(true)}
                     >
                       <RotateCcw size={13} aria-hidden="true" />
-                      Restore v{selectedVersion}
+                      回滚到 v{selectedVersion}
                     </Button>
                   ) : null}
                 </header>
 
                 {confirmRestoreOpen && selectedVersion !== null ? (
-                  <div className="restore-confirm-box" role="alertdialog" aria-label="Confirm restore">
+                  <div className="restore-confirm-box" role="alertdialog" aria-label="确认回滚">
                     <p>
-                      Restore this artifact to <strong>v{selectedVersion}</strong>? This creates a new
-                      version on top of v{artifact.currentVersion ?? 1} without deleting history.
+                      将产物回滚到 <strong>v{selectedVersion}</strong>？会在 v{artifact.currentVersion ?? 1} 之上
+                      生成一个新版本，不会删除任何历史。
                     </p>
                     {restoreError ? (
                       <div className="inline-error" role="alert">
@@ -511,7 +519,7 @@ export function HistoryDrawer({
                         disabled={restoring}
                         onClick={() => setConfirmRestoreOpen(false)}
                       >
-                        Cancel
+                        取消
                       </Button>
                       <Button
                         data-testid="confirm-restore"
@@ -520,8 +528,8 @@ export function HistoryDrawer({
                         disabled={restoring}
                         onClick={() => void handleConfirmRestore()}
                       >
-                        {restoring ? <Spinner label="Restoring" /> : <RotateCcw size={13} aria-hidden="true" />}
-                        Confirm restore
+                        {restoring ? <Spinner label="正在回滚" /> : <RotateCcw size={13} aria-hidden="true" />}
+                        确认回滚
                       </Button>
                     </div>
                   </div>
@@ -530,7 +538,7 @@ export function HistoryDrawer({
                 <div className="version-preview-box">
                   {previewLoading ? (
                     <div className="history-loading">
-                      <Spinner label="Loading preview" />
+                      <Spinner label="正在加载预览" />
                     </div>
                   ) : previewError ? (
                     <div className="inline-error" role="alert">
@@ -539,12 +547,12 @@ export function HistoryDrawer({
                   ) : previewUrl ? (
                     <iframe
                       data-testid="version-preview-frame"
-                      title={`Version ${selectedVersion} preview`}
+                      title={`v${selectedVersion} 预览`}
                       src={previewUrl}
                       sandbox={ARTIFACT_IFRAME_SANDBOX}
                     />
                   ) : (
-                    <div className="history-empty-note">Preview unavailable for this version.</div>
+                    <div className="history-empty-note">这个版本没有可用的预览。</div>
                   )}
                 </div>
               </>
@@ -555,10 +563,10 @@ export function HistoryDrawer({
                 <FileDiff size={14} aria-hidden="true" />
                 <strong>
                   {isCompareMode
-                    ? `Changed files (v${compareFrom} → v${compareTo})`
+                    ? `变更文件（v${compareFrom} → v${compareTo}）`
                     : selectedVersion === 1
-                      ? 'Files added in v1'
-                      : `Changed files vs v${(selectedVersion ?? 1) - 1}`}
+                      ? 'v1 新增的文件'
+                      : `相对 v${(selectedVersion ?? 1) - 1} 的变更文件`}
                 </strong>
               </div>
               {diffError ? (
@@ -567,8 +575,8 @@ export function HistoryDrawer({
                 </div>
               ) : diffLoading ? (
                 <div className="history-loading">
-                  <Spinner label="Loading diff" />
-                  <span>Loading changes…</span>
+                  <Spinner label="正在加载差异" />
+                  <span>正在加载变更…</span>
                 </div>
               ) : diffFiles.length ? (
                 <ul className="diff-file-list">
@@ -596,14 +604,14 @@ export function HistoryDrawer({
                                 : 'warning'
                           }
                         >
-                          {file.status}
+                          {DIFF_STATUS_LABELS[file.status]}
                         </Badge>
                       </button>
                     </li>
                   ))}
                 </ul>
               ) : (
-                <div className="history-empty-note">No file changes in this range.</div>
+                <div className="history-empty-note">这个范围内没有文件变更。</div>
               )}
             </div>
 
@@ -611,13 +619,13 @@ export function HistoryDrawer({
               <div data-testid="diff-view" className="diff-view">
                 <header className="diff-view-header">
                   <code>{fileDiff.path}</code>
-                  <IconButton label="Close diff" onClick={() => setFileDiff(null)}>
+                  <IconButton label="关闭差异" onClick={() => setFileDiff(null)}>
                     <X size={14} aria-hidden="true" />
                   </IconButton>
                 </header>
                 {fileDiff.loading ? (
                   <div className="history-loading">
-                    <Spinner label="Loading file diff" />
+                    <Spinner label="正在加载文件差异" />
                   </div>
                 ) : fileDiff.error ? (
                   <div className="inline-error" role="alert">
@@ -625,7 +633,7 @@ export function HistoryDrawer({
                   </div>
                 ) : fileDiff.binary ? (
                   <div className="history-empty-note">
-                    Binary file changed ({formatBytes(fileDiff.oldSize)} → {formatBytes(fileDiff.newSize)}).
+                    二进制文件已变更（{formatBytes(fileDiff.oldSize)} → {formatBytes(fileDiff.newSize)}）。
                   </div>
                 ) : (
                   <pre className="diff-lines">

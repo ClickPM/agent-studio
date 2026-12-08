@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/types"
+	"github.com/artifact-studio/studio/internal/types"
 	"github.com/gorilla/websocket"
 )
 
@@ -28,7 +28,7 @@ func TestSPAShellAuthExemptions(t *testing.T) {
 		if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
 			t.Fatalf("GET %s Content-Type=%q want text/html", route, ct)
 		}
-		if !strings.Contains(string(body), "Agent Studio") {
+		if !strings.Contains(string(body), "Artifact Studio") {
 			t.Fatalf("GET %s did not return SPA shell: %s", route, string(body))
 		}
 	}

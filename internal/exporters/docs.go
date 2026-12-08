@@ -449,7 +449,7 @@ func buildDOCX(outputPath, markdown string) error {
 		"word/settings.xml":            docxSettings(),
 		"word/fontTable.xml":           docxFontTable(),
 		"word/_rels/document.xml.rels": docxDocumentRels(),
-		"docProps/core.xml":            coreProperties("Agent Studio Document"),
+		"docProps/core.xml":            coreProperties("Artifact Studio Document"),
 		"docProps/app.xml":             appProperties(true, 0),
 	}
 	return writeOOXML(outputPath, parts)

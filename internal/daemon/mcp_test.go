@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/browser"
+	"github.com/artifact-studio/studio/internal/browser"
 	"github.com/gorilla/websocket"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"

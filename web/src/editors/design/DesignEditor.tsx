@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, MessageSquare, Play, Plus, Save, X } from 'lucide-react';
 import { CanvasViewport, type ArtboardNode, type CanvasCommitPatch, type CanvasScene, type CanvasTool, type CanvasViewportHandle, type CommentPin, type VectorNode } from '../../../packages/canvas-engine';
 import { parseHole, type PathHole } from '../../../packages/dc-runtime';
@@ -265,7 +266,7 @@ export function DesignEditor(props: EditorProps) {
   const commit = async (patch: CanvasCommitPatch) => {
     if (patch.comments?.length) {
       for (const pin of patch.comments) {
-        const body = window.prompt('Comment', 'New comment')?.trim() || 'New comment';
+        const body = window.prompt('评论', '新评论')?.trim() || '新评论';
         try {
           const comment = await api.addComment(body, {
             artboard: pin.artboard,
@@ -334,7 +335,7 @@ export function DesignEditor(props: EditorProps) {
   };
 
   const addArtboard = async () => {
-    const title = window.prompt('Artboard name', 'New artboard');
+    const title = window.prompt('画板名称', '新画板');
     if (!title?.trim()) return;
     const idBase = slug(title);
     let id = idBase;
@@ -458,13 +459,13 @@ export function DesignEditor(props: EditorProps) {
           tools={['select', 'pan', 'rect', 'ellipse', 'line', 'arrow', 'freehand', 'sticky', 'text', 'frame', 'comment']}
           actions={(
             <>
-              <IconButton label="Add artboard" onClick={() => void addArtboard()} disabled={saving}><Plus size={17} aria-hidden="true" /></IconButton>
-              <IconButton label="Export design" onClick={() => onOpenExport('png')}><Download size={16} aria-hidden="true" /></IconButton>
+              <IconButton label="添加画板" onClick={() => void addArtboard()} disabled={saving}><Plus size={17} aria-hidden="true" /></IconButton>
+              <IconButton label="导出设计" onClick={() => onOpenExport('png')}><Download size={16} aria-hidden="true" /></IconButton>
             </>
           )}
         />
-        {loading && !html ? <div className="canvas-loading"><Spinner label="Loading design" /></div> : null}
-        {error ? <div className="canvas-error" role="alert">{error}<IconButton label="Dismiss error" onClick={() => setError(null)}><X size={14} aria-hidden="true" /></IconButton></div> : null}
+        {loading && !html ? <div className="canvas-loading"><Spinner label="正在加载设计稿" /></div> : null}
+        {error ? <div className="canvas-error" role="alert">{error}<IconButton label="关闭错误提示" onClick={() => setError(null)}><X size={14} aria-hidden="true" /></IconButton></div> : null}
         <CanvasViewport
           ref={viewportRef}
           scene={visibleScene}
@@ -482,90 +483,90 @@ export function DesignEditor(props: EditorProps) {
             if (comments.some((item) => item.id === comment.id)) onSelectComment?.(comment.id);
           }}
         />
-        <div className="canvas-hint">Scroll to pan · ⌘/Ctrl + scroll to zoom · Double-click an artboard to play</div>
+        <div className="canvas-hint">滚动平移 · ⌘/Ctrl + 滚动缩放 · 双击画板播放原型</div>
       </div>
 
       <aside className="editor-inspector">
         <header className="inspector-header">
           <div>
-            <span className="inspector-eyebrow">Inspector</span>
-            <h2>{selectedArtboard?.title ?? 'Nothing selected'}</h2>
+            <span className="inspector-eyebrow">属性检查器</span>
+            <h2>{selectedArtboard?.title ?? '未选中'}</h2>
           </div>
           {selectedArtboard ? <Badge>{selectedArtboard.width} × {selectedArtboard.height}</Badge> : null}
         </header>
         {selectedArtboard ? (
           <div className="inspector-scroll">
             <section className="inspector-section">
-              <div className="inspector-section-title"><h3>Artboard</h3><Button variant="ghost" size="sm" onClick={() => setPrototypeId(selectedArtboard.id)}><Play size={13} aria-hidden="true" /> Play prototype</Button></div>
+              <div className="inspector-section-title"><h3>画板</h3><Button variant="ghost" size="sm" onClick={() => setPrototypeId(selectedArtboard.id)}><Play size={13} aria-hidden="true" /> 原型播放</Button></div>
               <code className="path-label">{selectedArtboard.file}</code>
             </section>
 
             <section className="inspector-section">
               <div className="segmented-control">
-                <button type="button" className={cx(inspectorTab === 'props' && 'is-active')} onClick={() => setInspectorTab('props')}>Props & text</button>
-                <button type="button" className={cx(inspectorTab === 'source' && 'is-active')} onClick={() => setInspectorTab('source')}>Source</button>
+                <button type="button" className={cx(inspectorTab === 'props' && 'is-active')} onClick={() => setInspectorTab('props')}>属性与文字</button>
+                <button type="button" className={cx(inspectorTab === 'source' && 'is-active')} onClick={() => setInspectorTab('source')}>源码</button>
               </div>
               {inspectorTab === 'props' ? (
                 <div className="inspector-stack">
-                  <Field label="data-props" hint="Patched byte-for-byte into the existing .dc.html attribute.">
-                    <textarea className="code-input" value={propsDraft} onChange={(event) => setPropsDraft(event.target.value)} rows={8} spellCheck={false} aria-label="Artboard data props" />
+                  <Field label="data-props" hint="按字节写入现有 .dc.html 属性，不改动其他内容。">
+                    <textarea className="code-input" value={propsDraft} onChange={(event) => setPropsDraft(event.target.value)} rows={8} spellCheck={false} aria-label="画板 data-props" />
                   </Field>
-                  <Button variant="secondary" size="sm" onClick={() => void saveProps()} disabled={saving}><Save size={14} aria-hidden="true" /> Save props</Button>
+                  <Button variant="secondary" size="sm" onClick={() => void saveProps()} disabled={saving}><Save size={14} aria-hidden="true" /> 保存属性</Button>
                   {holes.length ? (
                     <div className="binding-list">
-                      <h4>Text bindings</h4>
+                      <h4>文字绑定</h4>
                       {holes.map((hole) => {
                         const key = hole.path.join('.');
                         return (
                           <label key={key} className="binding-row">
                             <code>{`{{ ${key} }}`}</code>
-                            <input value={holeValues[key] ?? ''} onChange={(event) => setHoleValues((values) => ({ ...values, [key]: event.target.value }))} aria-label={`Value for ${key}`} />
+                            <input value={holeValues[key] ?? ''} onChange={(event) => setHoleValues((values) => ({ ...values, [key]: event.target.value }))} aria-label={`${key} 的值`} />
                           </label>
                         );
                       })}
-                      <Button variant="secondary" size="sm" onClick={() => void saveTextBindings()} disabled={saving}>Apply text</Button>
+                      <Button variant="secondary" size="sm" onClick={() => void saveTextBindings()} disabled={saving}>应用文字</Button>
                     </div>
-                  ) : <p className="inspector-muted">No safe <code>{`{{ path }}`}</code> bindings found.</p>}
+                  ) : <p className="inspector-muted">没有找到可安全替换的 <code>{`{{ path }}`}</code> 绑定。</p>}
                 </div>
               ) : (
                 <div className="inspector-stack">
-                  <Field label=".dc.html source" hint="Saving uses the daemon's byte-preserving text patch mode.">
-                    <textarea className="code-input source-input" value={sourceDraft} onChange={(event) => setSourceDraft(event.target.value)} rows={22} spellCheck={false} aria-label="Artboard HTML source" />
+                  <Field label=".dc.html 源码" hint="保存时使用守护进程的字节级文本补丁模式。">
+                    <textarea className="code-input source-input" value={sourceDraft} onChange={(event) => setSourceDraft(event.target.value)} rows={22} spellCheck={false} aria-label="画板 HTML 源码" />
                   </Field>
-                  <Button variant="secondary" size="sm" onClick={() => void saveSource()} disabled={saving || sourceDraft === html}><Save size={14} aria-hidden="true" /> Save source</Button>
+                  <Button variant="secondary" size="sm" onClick={() => void saveSource()} disabled={saving || sourceDraft === html}><Save size={14} aria-hidden="true" /> 保存源码</Button>
                 </div>
               )}
             </section>
 
             <section className="inspector-section">
-              <h3>Design System</h3>
-              <p className="inspector-muted">Install generated tokens into this artifact. The source system stays reusable.</p>
-              <select value={artifact.designSystemId ?? ''} onChange={(event) => void installDesignSystem(event.target.value)} disabled={saving} aria-label="Installed Design System">
-                <option value="">No Design System</option>
+              <h3>设计系统</h3>
+              <p className="inspector-muted">把生成的令牌安装到这个产物中，源设计系统仍可复用。</p>
+              <select value={artifact.designSystemId ?? ''} onChange={(event) => void installDesignSystem(event.target.value)} disabled={saving} aria-label="已安装的设计系统">
+                <option value="">不使用设计系统</option>
                 {designSystems.map((system) => <option key={system.id} value={system.id}>{system.title}</option>)}
               </select>
-              {artifact.designSystemId ? <Badge tone="success">Installed</Badge> : null}
+              {artifact.designSystemId ? <Badge tone="success">已安装</Badge> : null}
             </section>
 
             <section className="inspector-section">
-              <h3>Review</h3>
-              <Button variant="ghost" size="sm" onClick={() => { setTool('comment'); store.setDrawer('comments', true); }}><MessageSquare size={14} aria-hidden="true" /> Add pinned comment</Button>
+              <h3>评审</h3>
+              <Button variant="ghost" size="sm" onClick={() => { setTool('comment'); store.setDrawer('comments', true); }}><MessageSquare size={14} aria-hidden="true" /> 添加定位评论</Button>
             </section>
           </div>
         ) : (
-          <div className="inspector-empty"><p>Select an artboard to inspect its component, props, and Design System.</p></div>
+          <div className="inspector-empty"><p>选中一个画板，查看它的组件、属性与设计系统。</p></div>
         )}
       </aside>
 
-      {prototypeArtboard ? (
-        <div className="prototype-overlay" role="dialog" aria-modal="true" aria-label="Prototype player">
+      {prototypeArtboard ? createPortal(
+        <div className="prototype-overlay" role="dialog" aria-modal="true" aria-label="原型播放器">
           <header className="prototype-header">
-            <div><Badge tone="accent">Prototype</Badge><strong>{prototypeArtboard.title}</strong></div>
+            <div><Badge tone="accent">原型</Badge><strong>{prototypeArtboard.title}</strong></div>
             <div className="prototype-controls">
-              <select value={prototypeArtboard.id} onChange={(event) => setPrototypeId(event.target.value)} aria-label="Prototype artboard">
+              <select value={prototypeArtboard.id} onChange={(event) => setPrototypeId(event.target.value)} aria-label="原型画板">
                 {scene.artboards.map((board) => <option key={board.id} value={board.id}>{board.title}</option>)}
               </select>
-              <Button variant="ghost" size="sm" onClick={() => setPrototypeId(null)}><X size={15} aria-hidden="true" /> Exit</Button>
+              <Button variant="ghost" size="sm" onClick={() => setPrototypeId(null)}><X size={15} aria-hidden="true" /> 退出</Button>
             </div>
           </header>
           <div className="prototype-stage">
@@ -573,15 +574,15 @@ export function DesignEditor(props: EditorProps) {
               <iframe
                 data-testid="canvas-frame"
                 ref={prototypeFrameRef}
-                title={`${prototypeArtboard.title} prototype`}
+                title={`${prototypeArtboard.title} 原型`}
                 src={api.fileUrl(prototypeArtboard.file, { bridge: true })}
                 sandbox={ARTIFACT_IFRAME_SANDBOX}
               />
             ) : null}
           </div>
-          <footer className="prototype-footer">Interactive <code>data-goto</code> transitions are enabled. Press Esc to exit.</footer>
+          <footer className="prototype-footer">已启用 <code>data-goto</code> 交互跳转，按 Esc 退出。</footer>
         </div>
-      ) : null}
+      , document.body) : null}
     </div>
   );
 }

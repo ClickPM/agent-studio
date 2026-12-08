@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-studio/studio/internal/browser"
-	"github.com/agent-studio/studio/internal/client"
-	"github.com/agent-studio/studio/internal/daemon"
-	"github.com/agent-studio/studio/internal/mcpproxy"
+	"github.com/artifact-studio/studio/internal/browser"
+	"github.com/artifact-studio/studio/internal/client"
+	"github.com/artifact-studio/studio/internal/daemon"
+	"github.com/artifact-studio/studio/internal/mcpproxy"
 	_ "modernc.org/sqlite"
 )
 

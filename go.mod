@@ -1,4 +1,4 @@
-module github.com/agent-studio/studio
+module github.com/artifact-studio/studio
 
 go 1.27.4
 

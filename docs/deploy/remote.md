@@ -1,6 +1,6 @@
 # Remote Deployment Guide
 
-Agent Studio ships as a single binary that runs in either `local` or `remote` mode. In `remote` mode, one server hosts the workbench, HTTP API, Streamable HTTP MCP endpoint, and sandboxed artifact content for agents across multiple machines.
+Artifact Studio ships as a single binary that runs in either `local` or `remote` mode. In `remote` mode, one server hosts the workbench, HTTP API, Streamable HTTP MCP endpoint, and sandboxed artifact content for agents across multiple machines.
 
 ## 1. Two Distinct Hostnames
 
@@ -35,7 +35,7 @@ Caddy forwards the original `Host` header and WebSocket upgrades by default. For
 studio serve \
   --mode remote \
   --addr 127.0.0.1:4810 \
-  --home /var/lib/agent-studio \
+  --home /var/lib/artifact-studio \
   --public-url https://studio.example.com \
   --content-url https://content.example.com
 ```
@@ -47,20 +47,20 @@ When `--public-url` uses `https://`, session cookies are automatically issued wi
 Build the multi-stage image (includes Chromium, ffmpeg, and CJK fonts):
 
 ```bash
-docker build -t agent-studio:latest .
+docker build -t artifact-studio:latest .
 ```
 
 Run it with a persistent volume for `/data` and the two origins configured via environment variables:
 
 ```bash
 docker run -d \
-  --name agent-studio \
+  --name artifact-studio \
   --restart unless-stopped \
   -p 127.0.0.1:4810:4810 \
-  -v agent-studio-data:/data \
+  -v artifact-studio-data:/data \
   -e STUDIO_PUBLIC_URL=https://studio.example.com \
   -e STUDIO_CONTENT_URL=https://content.example.com \
-  agent-studio:latest
+  artifact-studio:latest
 ```
 
 ## 4. Issuing Per-Agent Tokens
@@ -68,7 +68,7 @@ docker run -d \
 On first startup in `remote` mode, the daemon generates a bootstrap `admin` token and writes it to `<home>/token` (mode `0600`). Keep this admin token private and create dedicated `agent` tokens for each machine or client so version history attributes every write clearly:
 
 ```bash
-ADMIN_TOKEN=$(cat /var/lib/agent-studio/token)
+ADMIN_TOKEN=$(cat /var/lib/artifact-studio/token)
 
 studio --server https://studio.example.com --token "$ADMIN_TOKEN" \
   token create laptop/claude-code --role agent --json
@@ -77,12 +77,12 @@ studio --server https://studio.example.com --token "$ADMIN_TOKEN" \
   token create desktop/codex --role agent --json
 ```
 
-Store each issued token on its client machine with mode `0600` (for example `~/.config/agent-studio/token`). Agent tokens can create/edit projects, artifacts, and comments, but cannot manage tokens or invoke admin endpoints (`/api/admin/gc`, `/api/admin/shutdown`).
+Store each issued token on its client machine with mode `0600` (for example `~/.config/artifact-studio/token`). Agent tokens can create/edit projects, artifacts, and comments, but cannot manage tokens or invoke admin endpoints (`/api/admin/gc`, `/api/admin/shutdown`).
 
 To sign in to the web workbench in your browser, either open `https://studio.example.com/login` and paste a token, or generate a 120-second single-use login link:
 
 ```bash
-studio --server https://studio.example.com --token-file ~/.config/agent-studio/token login
+studio --server https://studio.example.com --token-file ~/.config/artifact-studio/token login
 ```
 
 ## 5. Connecting Agents
@@ -94,7 +94,7 @@ Point MCP clients that support Streamable HTTP directly at `https://studio.examp
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "type": "http",
       "url": "https://studio.example.com/mcp",
       "headers": {
@@ -112,7 +112,7 @@ For stdio MCP hosts — or whenever you want local `local_path` uploads, `save_t
 ```json
 {
   "mcpServers": {
-    "agent-studio": {
+    "artifact-studio": {
       "command": "studio",
       "args": [
         "mcp",
@@ -131,7 +131,7 @@ In remote mode, the server never opens a browser on the host. When no workbench 
 All artifact, project, history, rollback, and export CLI commands work over HTTP without creating a local database:
 
 ```bash
-studio --server https://studio.example.com --token-file ~/.config/agent-studio/token \
+studio --server https://studio.example.com --token-file ~/.config/artifact-studio/token \
   publish --type page --title "Landing" --dir ./site --json
 ```
 

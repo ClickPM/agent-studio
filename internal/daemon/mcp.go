@@ -10,14 +10,14 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	"github.com/agent-studio/studio/internal/auth"
+	"github.com/artifact-studio/studio/internal/auth"
 	"github.com/go-chi/chi/v5"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
 
 // mcpInstructions is delivered to MCP clients in the initialize response (§9.4, <= 1500 chars).
-const mcpInstructions = `Agent Studio hosts versioned design artifacts (design, design-system, slides, whiteboard, docs, sheets, data, motion, page) grouped into projects. The user watches a live canvas while you work.
+const mcpInstructions = `Artifact Studio hosts versioned design artifacts (design, design-system, slides, whiteboard, docs, sheets, data, motion, page) grouped into projects. The user watches a live canvas while you work.
 1. Call studio_quickstart(type, project) before creating a new kind of artifact: it returns the authoring guide, starter files and the project's design system.
 2. Create with studio_publish(type, title, files). Update with studio_publish(artifact_id, base_version, files) or small studio_edit(old_string→new_string). Content travels in the call; never write to the server's disk.
 3. Always pass the base_version you last read. On version_conflict: studio_read, merge, retry with the returned version.
@@ -84,7 +84,7 @@ func (s *Server) mcpHandler() http.Handler {
 		})
 
 		mcpSrv := mcpserver.NewMCPServer(
-			"agent-studio",
+			"artifact-studio",
 			Version,
 			mcpserver.WithToolCapabilities(false),
 			mcpserver.WithInstructions(mcpInstructions),

@@ -32,9 +32,9 @@ import {
   type MotionScene,
 } from './utils';
 
-const buttonClass = 'inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface-2)] px-2.5 py-1.5 text-xs font-medium text-[var(--studio-ink)] hover:bg-[var(--studio-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-accent)]';
-const iconButtonClass = 'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface-2)] text-[var(--studio-ink)] hover:bg-[var(--studio-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-accent)]';
-const inputClass = 'w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1.5 text-sm text-[var(--studio-ink)] outline-none focus:border-[var(--studio-accent)]';
+const buttonClass = 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--as-line)] bg-[var(--as-surface-2)] px-2.5 py-1.5 text-xs font-medium text-[var(--as-ink)] hover:bg-[var(--as-line)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--as-accent)]';
+const iconButtonClass = 'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--as-line)] bg-[var(--as-surface-2)] text-[var(--as-ink)] hover:bg-[var(--as-line)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--as-accent)]';
+const inputClass = 'w-full rounded-md border border-[var(--as-line)] bg-[var(--as-bg)] px-2.5 py-1.5 text-sm text-[var(--as-ink)] outline-none focus:border-[var(--as-accent)]';
 
 type SaveState = 'saved' | 'saving' | 'error';
 
@@ -107,7 +107,7 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
     try {
       applyMeta(normalizeMotionMeta(await api.getData('db/film/meta.json')));
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Unable to load motion project.');
+      setError(loadError instanceof Error ? loadError.message : '无法加载动效项目。');
     }
   }, [api, applyMeta]);
 
@@ -197,7 +197,7 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
     setSourceLoading(true);
     api.readFile(projectScenePath(selectedScene.file))
       .then((source) => { if (!cancelled) setSourceText(source); })
-      .catch((readError) => { if (!cancelled) setError(readError instanceof Error ? readError.message : 'Unable to read scene source.'); })
+      .catch((readError) => { if (!cancelled) setError(readError instanceof Error ? readError.message : '无法读取场景源码。'); })
       .finally(() => { if (!cancelled) setSourceLoading(false); });
     return () => { cancelled = true; };
   }, [api, revision, saveState, selectedScene, showSource]);
@@ -223,7 +223,7 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
     const next = normalizeMotionMeta({ ...current, ...patch });
     applyMeta(next);
     if (next.duration < timeRef.current) seek(next.duration);
-    if (persist) void persistMeta(next).catch((saveError) => setError(saveError instanceof Error ? saveError.message : 'Unable to save motion settings.'));
+    if (persist) void persistMeta(next).catch((saveError) => setError(saveError instanceof Error ? saveError.message : '无法保存动效设置。'));
   };
 
   const updateScene = (id: string, patch: Partial<MotionScene>, persist = true) => {
@@ -231,7 +231,7 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
     if (!current) return;
     const next = normalizeMotionMeta({ ...current, scenes: current.scenes.map((scene) => scene.id === id ? { ...scene, ...patch } : scene) });
     applyMeta(next);
-    if (persist) void persistMeta(next).catch((saveError) => setError(saveError instanceof Error ? saveError.message : 'Unable to save scene.'));
+    if (persist) void persistMeta(next).catch((saveError) => setError(saveError instanceof Error ? saveError.message : '无法保存场景。'));
   };
 
   const addScene = async () => {
@@ -248,7 +248,7 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
       seek(scene.start);
       await persistMeta(next);
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Unable to add scene.');
+      setError(saveError instanceof Error ? saveError.message : '无法添加场景。');
     }
   };
 
@@ -261,7 +261,7 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
       setSceneVersion((version) => version + 1);
     } catch (saveError) {
       setSaveState('error');
-      setError(saveError instanceof Error ? saveError.message : 'Unable to save scene source.');
+      setError(saveError instanceof Error ? saveError.message : '无法保存场景源码。');
     }
   };
 
@@ -307,38 +307,38 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
       setCommentBody('');
       setCommentMode(false);
     } catch (commentError) {
-      setError(commentError instanceof Error ? commentError.message : 'Unable to add comment.');
+      setError(commentError instanceof Error ? commentError.message : '无法添加评论。');
     }
   };
 
-  if (!meta) return <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center"><AlertCircle className="h-7 w-7 text-[var(--studio-ink-muted)]" /><p className="text-sm text-[var(--studio-ink-muted)]">{error || 'Loading motion project…'}</p><button type="button" className={buttonClass} onClick={() => void load()}>Retry</button></div>;
+  if (!meta) return <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center"><AlertCircle className="h-7 w-7 text-[var(--as-muted)]" /><p className="text-sm text-[var(--as-muted)]">{error || '正在加载动效项目…'}</p><button type="button" className={buttonClass} onClick={() => void load()}>重试</button></div>;
 
   const frame = timeToFrame(currentTime, meta.fps);
   const timedComments = comments.filter((comment) => typeof comment.anchor?.timeSec === 'number');
 
   return (
-    <section className="relative flex h-full min-h-0 w-full flex-col bg-[var(--studio-bg)] text-[var(--studio-ink)]" aria-label={`${artifact.title} motion editor`}>
-      <header className="flex flex-wrap items-center gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-2">
-        <div className="mr-2 flex items-center gap-2 text-sm font-semibold"><Film className="h-4 w-4 text-[var(--studio-accent)]" /><span className="max-w-56 truncate">{meta.name || artifact.title}</span></div>
-        <button type="button" className={buttonClass} onClick={() => void addScene()}><Plus className="h-3.5 w-3.5" />Add scene</button>
-        <button type="button" className={buttonClass} onClick={() => setShowSource(true)}><Code2 className="h-3.5 w-3.5" />Scene source</button>
-        <button type="button" className={`${buttonClass} ${commentMode ? 'border-[var(--studio-accent)] text-[var(--studio-accent)]' : ''}`} onClick={() => setCommentMode((current) => !current)}><MessageSquarePlus className="h-3.5 w-3.5" />{commentMode ? 'Click stage…' : 'Comment mode'}</button>
+    <section className="relative flex h-full min-h-0 w-full flex-col bg-[var(--as-bg)] text-[var(--as-ink)]" aria-label={`${artifact.title} 动效编辑器`}>
+      <header className="flex flex-wrap items-center gap-2 border-b border-[var(--as-line)] bg-[var(--as-surface)] px-3 py-2">
+        <div className="mr-2 flex items-center gap-2 text-sm font-semibold"><Film className="h-4 w-4 text-[var(--as-accent)]" /><span className="max-w-56 truncate">{meta.name || artifact.title}</span></div>
+        <button type="button" className={buttonClass} onClick={() => void addScene()}><Plus className="h-3.5 w-3.5" />添加场景</button>
+        <button type="button" className={buttonClass} onClick={() => setShowSource(true)}><Code2 className="h-3.5 w-3.5" />场景源码</button>
+        <button type="button" className={`${buttonClass} ${commentMode ? 'border-[var(--as-accent-line)]! bg-[var(--as-accent-soft)]! text-[var(--as-accent)]!' : ''}`} onClick={() => setCommentMode((current) => !current)}><MessageSquarePlus className="h-3.5 w-3.5" />{commentMode ? '点击舞台…' : '在舞台上评论'}</button>
         <div className="ml-auto flex items-center gap-1.5">
-          <span className="mr-1 inline-flex items-center gap-1 text-[11px] text-[var(--studio-ink-muted)]" role="status">{saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : <><CheckCircle2 className="h-3 w-3" />Saved</>}</span>
+          <span className="mr-1 inline-flex items-center gap-1 text-[11px] text-[var(--as-muted)]" role="status">{saveState === 'saving' ? '正在保存…' : saveState === 'error' ? '保存失败' : <><CheckCircle2 className="h-3 w-3" />已保存</>}</span>
           {(['mp4', 'gif', 'html'] as const).map((format) => <button type="button" key={format} className={buttonClass} onClick={() => onOpenExport(format)}><Download className="h-3.5 w-3.5" />{format.toUpperCase()}</button>)}
         </div>
       </header>
-      {error && <div className="border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">{error}</div>}
+      {error && <div className="border-b border-[var(--as-line)] bg-[var(--as-err-soft)] px-3 py-2 text-xs text-[var(--as-err)]">{error}</div>}
 
       <div className="flex min-h-0 flex-1">
         <main className="flex min-w-0 flex-1 flex-col">
-          <div ref={viewportRef} className={`relative min-h-0 flex-1 overflow-hidden bg-[var(--studio-bg)] ${commentMode ? 'cursor-crosshair' : ''}`} onClick={handleStageClick} aria-label="Motion stage">
+          <div ref={viewportRef} className={`relative min-h-0 flex-1 overflow-hidden bg-[var(--as-bg)] ${commentMode ? 'cursor-crosshair' : ''}`} onClick={handleStageClick} aria-label="动效舞台">
             {activeScene && api.fileUrl(projectScenePath(activeScene.file), { bridge: true }) ? (
               <iframe
                 data-testid="canvas-frame"
                 key={`${activeScene.id}-${sceneVersion}`}
                 ref={iframeRef}
-                title={`Scene ${activeScene.id}`}
+                title={`场景 ${activeScene.id}`}
                 src={api.fileUrl(projectScenePath(activeScene.file), { bridge: true })}
                 sandbox={ARTIFACT_IFRAME_SANDBOX}
                 onLoad={() => driveFrame(timeRef.current)}
@@ -346,70 +346,70 @@ export function MotionEditor({ artifact, comments, revision, api, onOpenExport, 
                 style={{ width: meta.width, height: meta.height, transform: `translate(-50%, -50%) scale(${stageScale})` }}
               />
             ) : !activeScene ? (
-              <div className="flex h-full items-center justify-center text-sm text-[var(--studio-ink-muted)]">No scene at this time. Add a scene to begin.</div>
+              <div className="flex h-full items-center justify-center text-sm text-[var(--as-muted)]">当前时间没有场景，添加一个场景开始吧。</div>
             ) : null}
-            {commentMode && <div className="absolute inset-0 z-20" aria-label="Place comment on stage" />}
-            <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/65 px-2 py-1 font-mono text-[11px] text-white">{activeScene?.id ?? 'No scene'} · {formatTimecode(currentTime, meta.fps)}</div>
-            {commentMode && <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-[var(--studio-accent)] px-3 py-1 text-xs font-medium text-white">Click the stage to place a timestamped comment</div>}
+            {commentMode && <div className="absolute inset-0 z-20" aria-label="在舞台上放置评论" />}
+            <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/65 px-2 py-1 font-mono text-[11px] text-white">{activeScene?.id ?? '无场景'} · {formatTimecode(currentTime, meta.fps)}</div>
+            {commentMode && <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-[var(--as-accent)] px-3 py-1 text-xs font-medium text-[var(--as-on-accent)]">点击舞台，放置带时间点的评论</div>}
           </div>
 
-          <section className="border-t border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-2" aria-label="Playback timeline">
+          <section className="border-t border-[var(--as-line)] bg-[var(--as-surface)] px-3 py-2" aria-label="播放时间轴">
             <div className="flex flex-wrap items-center gap-1.5">
-              <button type="button" className={iconButtonClass} aria-label="Jump to start" onClick={() => { setPlaying(false); seek(0); }}><ChevronsLeft className="h-4 w-4" /></button>
-              <button type="button" className={iconButtonClass} aria-label="Step back one frame" onClick={() => stepFrame(-1)}><SkipBack className="h-4 w-4" /></button>
-              <button type="button" className={`${iconButtonClass} border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white`} aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlayback}>{playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</button>
-              <button type="button" className={iconButtonClass} aria-label="Step forward one frame" onClick={() => stepFrame(1)}><SkipForward className="h-4 w-4" /></button>
-              <button type="button" className={iconButtonClass} aria-label="Jump to end" onClick={() => { setPlaying(false); seek(meta.duration); }}><ChevronsRight className="h-4 w-4" /></button>
-              <button type="button" className={`${iconButtonClass} ${loop ? 'border-[var(--studio-accent)] text-[var(--studio-accent)]' : ''}`} aria-label="Toggle loop" aria-pressed={loop} onClick={() => setLoop((current) => !current)}><Repeat className="h-4 w-4" /></button>
+              <button type="button" className={iconButtonClass} aria-label="跳到开头" onClick={() => { setPlaying(false); seek(0); }}><ChevronsLeft className="h-4 w-4" /></button>
+              <button type="button" className={iconButtonClass} aria-label="上一帧" onClick={() => stepFrame(-1)}><SkipBack className="h-4 w-4" /></button>
+              <button type="button" className={`${iconButtonClass} border-[var(--as-accent)]! bg-[var(--as-accent)]! text-[var(--as-on-accent)]! hover:opacity-90`} aria-label={playing ? '暂停' : '播放'} onClick={togglePlayback}>{playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</button>
+              <button type="button" className={iconButtonClass} aria-label="下一帧" onClick={() => stepFrame(1)}><SkipForward className="h-4 w-4" /></button>
+              <button type="button" className={iconButtonClass} aria-label="跳到结尾" onClick={() => { setPlaying(false); seek(meta.duration); }}><ChevronsRight className="h-4 w-4" /></button>
+              <button type="button" className={`${iconButtonClass} ${loop ? 'border-[var(--as-accent-line)]! bg-[var(--as-accent-soft)]! text-[var(--as-accent)]!' : ''}`} aria-label="循环播放" aria-pressed={loop} onClick={() => setLoop((current) => !current)}><Repeat className="h-4 w-4" /></button>
               <div className="ml-2 font-mono text-sm tabular-nums">{formatTimecode(currentTime, meta.fps)}</div>
-              <div className="text-[11px] text-[var(--studio-ink-muted)]">frame {frame} / {timeToFrame(meta.duration, meta.fps)}</div>
-              <button type="button" className={`${buttonClass} ml-auto`} onClick={openCommentAtTime}><MessageSquarePlus className="h-3.5 w-3.5" />Comment at current time</button>
+              <div className="text-[11px] text-[var(--as-muted)]">第 {frame} / {timeToFrame(meta.duration, meta.fps)} 帧</div>
+              <button type="button" className={`${buttonClass} ml-auto`} onClick={openCommentAtTime}><MessageSquarePlus className="h-3.5 w-3.5" />在当前时间评论</button>
             </div>
-            <div className="relative mt-3 h-16 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)]">
-              <input type="range" min={0} max={meta.duration} step={1 / meta.fps} value={currentTime} aria-label="Scrub timeline" onChange={(event) => { setPlaying(false); seek(Number(event.target.value)); }} className="absolute inset-x-2 top-0 z-20 w-[calc(100%_-_1rem)] accent-[var(--studio-accent)]" />
+            <div className="relative mt-3 h-16 rounded-md border border-[var(--as-line)] bg-[var(--as-bg)]">
+              <input type="range" min={0} max={meta.duration} step={1 / meta.fps} value={currentTime} aria-label="拖动时间轴" onChange={(event) => { setPlaying(false); seek(Number(event.target.value)); }} className="absolute inset-x-2 top-0 z-20 w-[calc(100%_-_1rem)] accent-[var(--as-accent)]" />
               <div className="absolute inset-x-0 bottom-0 top-5 overflow-hidden rounded-b-md">
                 {meta.scenes.map((scene, index) => {
                   const selected = scene.id === selectedScene?.id;
-                  return <button type="button" key={scene.id} className={`absolute top-0 h-11 overflow-hidden border-b-2 px-2 text-left text-[11px] ${selected ? 'border-[var(--studio-accent)] bg-[color-mix(in_srgb,var(--studio-accent)_20%,var(--studio-surface-2))]' : 'border-[var(--studio-border)] bg-[var(--studio-surface-2)] text-[var(--studio-ink-muted)] hover:bg-[var(--studio-border)]'}`} style={{ left: `${(scene.start / meta.duration) * 100}%`, width: `${Math.max(0.5, (scene.duration / meta.duration) * 100)}%` }} onClick={() => { setSelectedSceneId(scene.id); seek(scene.start); }} title={`${scene.id} · ${scene.start.toFixed(2)}s + ${scene.duration.toFixed(2)}s`}><span className="block truncate font-medium">{index + 1}. {scene.id}</span><span className="block truncate opacity-70">{scene.duration.toFixed(2)}s</span></button>;
+                  return <button type="button" key={scene.id} className={`absolute top-0 h-11 overflow-hidden border-b-2 px-2 text-left text-[11px] ${selected ? 'border-[var(--as-accent)] bg-[color-mix(in_srgb,var(--as-accent)_20%,var(--as-surface-2))]' : 'border-[var(--as-line)] bg-[var(--as-surface-2)] text-[var(--as-muted)] hover:bg-[var(--as-line)]'}`} style={{ left: `${(scene.start / meta.duration) * 100}%`, width: `${Math.max(0.5, (scene.duration / meta.duration) * 100)}%` }} onClick={() => { setSelectedSceneId(scene.id); seek(scene.start); }} title={`${scene.id} · ${scene.start.toFixed(2)}s + ${scene.duration.toFixed(2)}s`}><span className="block truncate font-medium">{index + 1}. {scene.id}</span><span className="block truncate opacity-70">{scene.duration.toFixed(2)}s</span></button>;
                 })}
-                {timedComments.map((comment) => <button type="button" key={comment.id} className="absolute top-0 z-10 h-3 w-3 -translate-x-1/2 rounded-full border border-[var(--studio-surface)] bg-amber-400 text-[8px] text-black" style={{ left: `${clamp((comment.anchor?.timeSec ?? 0) / meta.duration, 0, 1) * 100}%` }} aria-label={`Comment at ${formatTimecode(comment.anchor?.timeSec ?? 0, meta.fps)}`} title={comment.body} onClick={() => { seek(comment.anchor?.timeSec ?? 0); onSelectComment?.(comment.id); }} />)}
+                {timedComments.map((comment) => <button type="button" key={comment.id} className="absolute top-0 z-10 h-3 w-3 -translate-x-1/2 rounded-full border border-[var(--as-surface)] bg-[var(--as-warn)] text-[8px] text-black" style={{ left: `${clamp((comment.anchor?.timeSec ?? 0) / meta.duration, 0, 1) * 100}%` }} aria-label={`${formatTimecode(comment.anchor?.timeSec ?? 0, meta.fps)} 的评论`} title={comment.body} onClick={() => { seek(comment.anchor?.timeSec ?? 0); onSelectComment?.(comment.id); }} />)}
               </div>
             </div>
           </section>
         </main>
 
-        <aside className="flex w-80 shrink-0 flex-col overflow-auto border-l border-[var(--studio-border)] bg-[var(--studio-surface)]" aria-label="Composition and scene settings">
-          <section className="border-b border-[var(--studio-border)] p-3">
-            <h2 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[var(--studio-ink-muted)]"><Settings2 className="h-3.5 w-3.5" />Composition</h2>
+        <aside className="flex w-80 shrink-0 flex-col overflow-auto border-l border-[var(--as-line)] bg-[var(--as-surface)]" aria-label="合成与场景设置">
+          <section className="border-b border-[var(--as-line)] p-3">
+            <h2 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[var(--as-muted)]"><Settings2 className="h-3.5 w-3.5" />合成设置</h2>
             <div className="grid grid-cols-2 gap-2">
-              <label className="text-[11px] text-[var(--studio-ink-muted)]">FPS<select className={`${inputClass} mt-1`} value={meta.fps} onChange={(event) => updateMeta({ fps: Number(event.target.value) })}><option value={24}>24</option><option value={30}>30</option><option value={60}>60</option></select></label>
-              <label className="text-[11px] text-[var(--studio-ink-muted)]">Duration (s)<input type="number" min={0.1} step={0.1} className={`${inputClass} mt-1`} value={meta.duration} onChange={(event) => updateMeta({ duration: Math.max(0.1, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
-              <label className="text-[11px] text-[var(--studio-ink-muted)]">Width<input type="number" min={16} step={1} className={`${inputClass} mt-1`} value={meta.width} onChange={(event) => updateMeta({ width: Math.max(16, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
-              <label className="text-[11px] text-[var(--studio-ink-muted)]">Height<input type="number" min={16} step={1} className={`${inputClass} mt-1`} value={meta.height} onChange={(event) => updateMeta({ height: Math.max(16, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
+              <label className="text-[11px] text-[var(--as-muted)]">FPS<select className={`${inputClass} mt-1`} value={meta.fps} onChange={(event) => updateMeta({ fps: Number(event.target.value) })}><option value={24}>24</option><option value={30}>30</option><option value={60}>60</option></select></label>
+              <label className="text-[11px] text-[var(--as-muted)]">时长（秒）<input type="number" min={0.1} step={0.1} className={`${inputClass} mt-1`} value={meta.duration} onChange={(event) => updateMeta({ duration: Math.max(0.1, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
+              <label className="text-[11px] text-[var(--as-muted)]">宽度<input type="number" min={16} step={1} className={`${inputClass} mt-1`} value={meta.width} onChange={(event) => updateMeta({ width: Math.max(16, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
+              <label className="text-[11px] text-[var(--as-muted)]">高度<input type="number" min={16} step={1} className={`${inputClass} mt-1`} value={meta.height} onChange={(event) => updateMeta({ height: Math.max(16, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
             </div>
           </section>
 
-          {selectedScene && <section className="border-b border-[var(--studio-border)] p-3">
-            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--studio-ink-muted)]">Selected scene</h2>
+          {selectedScene && <section className="border-b border-[var(--as-line)] p-3">
+            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--as-muted)]">选中的场景</h2>
             <p className="mb-2 truncate font-mono text-xs">{selectedScene.id}</p>
             <div className="grid grid-cols-2 gap-2">
-              <label className="text-[11px] text-[var(--studio-ink-muted)]">Start (s)<input type="number" min={0} step={0.01} className={`${inputClass} mt-1`} value={selectedScene.start} onChange={(event) => updateScene(selectedScene.id, { start: Math.max(0, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
-              <label className="text-[11px] text-[var(--studio-ink-muted)]">Duration (s)<input type="number" min={0.01} step={0.01} className={`${inputClass} mt-1`} value={selectedScene.duration} onChange={(event) => updateScene(selectedScene.id, { duration: Math.max(0.01, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
+              <label className="text-[11px] text-[var(--as-muted)]">开始（秒）<input type="number" min={0} step={0.01} className={`${inputClass} mt-1`} value={selectedScene.start} onChange={(event) => updateScene(selectedScene.id, { start: Math.max(0, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
+              <label className="text-[11px] text-[var(--as-muted)]">时长（秒）<input type="number" min={0.01} step={0.01} className={`${inputClass} mt-1`} value={selectedScene.duration} onChange={(event) => updateScene(selectedScene.id, { duration: Math.max(0.01, Number(event.target.value)) }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
             </div>
-            <label className="mt-2 block text-[11px] text-[var(--studio-ink-muted)]">Scene file<input className={`${inputClass} mt-1 font-mono text-xs`} value={selectedScene.file} onChange={(event) => updateScene(selectedScene.id, { file: event.target.value }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
-            <button type="button" className={`${buttonClass} mt-2 w-full justify-center`} onClick={() => setShowSource(true)}><Code2 className="h-3.5 w-3.5" />Edit HTML source</button>
+            <label className="mt-2 block text-[11px] text-[var(--as-muted)]">场景文件<input className={`${inputClass} mt-1 font-mono text-xs`} value={selectedScene.file} onChange={(event) => updateScene(selectedScene.id, { file: event.target.value }, false)} onBlur={() => void persistMeta(metaRef.current!).catch(() => undefined)} /></label>
+            <button type="button" className={`${buttonClass} mt-2 w-full justify-center`} onClick={() => setShowSource(true)}><Code2 className="h-3.5 w-3.5" />编辑 HTML 源码</button>
           </section>}
 
           <section className="min-h-0 flex-1 p-3">
-            <div className="mb-2 flex items-center gap-2"><MessageSquarePlus className="h-3.5 w-3.5 text-[var(--studio-ink-muted)]" /><h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--studio-ink-muted)]">Timeline comments</h2><span className="ml-auto rounded-full bg-[var(--studio-surface-2)] px-2 py-0.5 text-[10px]">{timedComments.length}</span></div>
-            {timedComments.length === 0 ? <p className="py-4 text-center text-[11px] text-[var(--studio-ink-muted)]">No timestamped comments yet.</p> : <div className="space-y-2">{[...timedComments].sort((left, right) => (left.anchor?.timeSec ?? 0) - (right.anchor?.timeSec ?? 0)).map((comment) => <button type="button" key={comment.id} className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-2.5 text-left hover:bg-[var(--studio-surface-2)]" onClick={() => { seek(comment.anchor?.timeSec ?? 0); onSelectComment?.(comment.id); }}><div className="flex items-center gap-2 text-[11px]"><span className="font-medium">{comment.author}</span><span className="ml-auto font-mono text-[var(--studio-accent)]">{formatTimecode(comment.anchor?.timeSec ?? 0, meta.fps)}</span></div><p className="mt-1 whitespace-pre-wrap text-xs">{comment.body}</p>{typeof comment.anchor?.x === 'number' && typeof comment.anchor?.y === 'number' && <p className="mt-1 text-[10px] text-[var(--studio-ink-muted)]">Stage {Math.round(comment.anchor.x)}, {Math.round(comment.anchor.y)}</p>}</button>)}</div>}
+            <div className="mb-2 flex items-center gap-2"><MessageSquarePlus className="h-3.5 w-3.5 text-[var(--as-muted)]" /><h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--as-muted)]">时间轴评论</h2><span className="ml-auto rounded-full bg-[var(--as-surface-2)] px-2 py-0.5 text-[10px]">{timedComments.length}</span></div>
+            {timedComments.length === 0 ? <p className="py-4 text-center text-[11px] text-[var(--as-muted)]">还没有带时间点的评论。</p> : <div className="space-y-2">{[...timedComments].sort((left, right) => (left.anchor?.timeSec ?? 0) - (right.anchor?.timeSec ?? 0)).map((comment) => <button type="button" key={comment.id} className="w-full rounded-md border border-[var(--as-line)] bg-[var(--as-bg)] p-2.5 text-left hover:bg-[var(--as-surface-2)]" onClick={() => { seek(comment.anchor?.timeSec ?? 0); onSelectComment?.(comment.id); }}><div className="flex items-center gap-2 text-[11px]"><span className="font-medium">{comment.author}</span><span className="ml-auto font-mono text-[var(--as-accent)]">{formatTimecode(comment.anchor?.timeSec ?? 0, meta.fps)}</span></div><p className="mt-1 whitespace-pre-wrap text-xs">{comment.body}</p>{typeof comment.anchor?.x === 'number' && typeof comment.anchor?.y === 'number' && <p className="mt-1 text-[10px] text-[var(--as-muted)]">舞台位置 {Math.round(comment.anchor.x)}, {Math.round(comment.anchor.y)}</p>}</button>)}</div>}
           </section>
         </aside>
       </div>
 
-      {showSource && selectedScene && <aside className="absolute inset-y-0 right-0 z-40 flex w-[min(680px,94vw)] flex-col border-l border-[var(--studio-border)] bg-[var(--studio-surface)] shadow-2xl" aria-label="Scene source editor"><header className="flex items-center gap-2 border-b border-[var(--studio-border)] px-4 py-3"><Code2 className="h-4 w-4 text-[var(--studio-accent)]" /><h2 className="truncate text-sm font-semibold">{selectedScene.file}</h2><button type="button" className={`${buttonClass} ml-auto`} disabled={sourceLoading} onClick={() => void saveSource()}><Save className="h-3.5 w-3.5" />Save</button><button type="button" className={iconButtonClass} aria-label="Close source editor" onClick={() => setShowSource(false)}><X className="h-4 w-4" /></button></header>{sourceLoading ? <div className="p-4 text-sm text-[var(--studio-ink-muted)]">Loading source…</div> : <textarea aria-label="Scene HTML source" spellCheck={false} className="min-h-0 flex-1 resize-none bg-[var(--studio-bg)] p-4 font-mono text-xs leading-relaxed text-[var(--studio-ink)] outline-none" value={sourceText} onChange={(event) => setSourceText(event.target.value)} />}</aside>}
+      {showSource && selectedScene && <aside className="absolute inset-y-0 right-0 z-40 flex w-[min(680px,94vw)] flex-col border-l border-[var(--as-line)] bg-[var(--as-surface)] shadow-2xl" aria-label="场景源码编辑器"><header className="flex items-center gap-2 border-b border-[var(--as-line)] px-4 py-3"><Code2 className="h-4 w-4 text-[var(--as-accent)]" /><h2 className="truncate text-sm font-semibold">{selectedScene.file}</h2><button type="button" className={`${buttonClass} ml-auto`} disabled={sourceLoading} onClick={() => void saveSource()}><Save className="h-3.5 w-3.5" />保存</button><button type="button" className={iconButtonClass} aria-label="关闭" onClick={() => setShowSource(false)}><X className="h-4 w-4" /></button></header>{sourceLoading ? <div className="p-4 text-sm text-[var(--as-muted)]">正在加载源码…</div> : <textarea aria-label="场景 HTML 源码" spellCheck={false} className="min-h-0 flex-1 resize-none bg-[var(--as-bg)] p-4 font-mono text-xs leading-relaxed text-[var(--as-ink)] outline-none" value={sourceText} onChange={(event) => setSourceText(event.target.value)} />}</aside>}
 
-      {showComment && <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/55 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowComment(false); }}><section className="w-full max-w-lg rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface)] p-4 shadow-2xl" role="dialog" aria-modal="true" aria-label="Add motion comment"><header className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold">Comment at {formatTimecode(pendingAnchor.timeSec ?? currentTime, meta.fps)}</h2><button type="button" className={iconButtonClass} aria-label="Close comment dialog" onClick={() => setShowComment(false)}><X className="h-4 w-4" /></button></header><textarea autoFocus className={`${inputClass} h-28 resize-y`} value={commentBody} onChange={(event) => setCommentBody(event.target.value)} placeholder="Describe what should change at this moment…" /><div className="mt-3 flex justify-end gap-2"><button type="button" className={buttonClass} onClick={() => setShowComment(false)}>Cancel</button><button type="button" className={buttonClass + ' border-[var(--studio-accent)] bg-[var(--studio-accent)] text-white'} disabled={!commentBody.trim()} onClick={() => void addComment()}>Add comment</button></div></section></div>}
+      {showComment && <div className="absolute inset-0 z-50 flex items-center justify-center bg-[var(--as-backdrop)] p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowComment(false); }}><section className="w-full max-w-lg rounded-xl border border-[var(--as-line)] bg-[var(--as-surface)] p-4 shadow-2xl" role="dialog" aria-modal="true" aria-label="添加动效评论"><header className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold">在 {formatTimecode(pendingAnchor.timeSec ?? currentTime, meta.fps)} 评论</h2><button type="button" className={iconButtonClass} aria-label="关闭" onClick={() => setShowComment(false)}><X className="h-4 w-4" /></button></header><textarea autoFocus className={`${inputClass} h-28 resize-y`} value={commentBody} onChange={(event) => setCommentBody(event.target.value)} placeholder="描述这一时刻需要怎么改…" /><div className="mt-3 flex justify-end gap-2"><button type="button" className={buttonClass} onClick={() => setShowComment(false)}>取消</button><button type="button" className={buttonClass + ' border-[var(--as-accent)]! bg-[var(--as-accent)]! text-[var(--as-on-accent)]! hover:opacity-90'} disabled={!commentBody.trim()} onClick={() => void addComment()}>添加评论</button></div></section></div>}
     </section>
   );
 }
