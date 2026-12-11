@@ -34,6 +34,8 @@ import { ConformanceDrawer } from './shell/ConformanceDrawer';
 import { ExportModal } from './shell/ExportModal';
 import { ShareModal } from './shell/ShareModal';
 import { SharedView } from './shell/SharedView';
+import { PlayView } from './shell/PlayView';
+import { PlayPreviewModal } from './shell/PlayPreviewModal';
 import { Button, Spinner } from './shell/ui';
 import {
   buildArtifactUrl,
@@ -56,7 +58,7 @@ export default function App() {
     const onPopState = () => {
       const next = readCurrentRoute();
       setRoute(next);
-      if (next.kind !== 'shared') {
+      if (next.kind !== 'shared' && next.kind !== 'sharedPlay') {
         useStudioStore.getState().setCurrentPath(window.location.pathname + window.location.search);
       }
     };
@@ -68,6 +70,10 @@ export default function App() {
     return <SharedView token={route.token} />;
   }
 
+  if (route.kind === 'sharedPlay') {
+    return <PlayView mode="shared" token={route.token} initialScreen={route.screen} />;
+  }
+
   return <WorkbenchApp route={route} setRoute={setRoute} />;
 }
 
@@ -75,12 +81,13 @@ function WorkbenchApp({
   route,
   setRoute,
 }: {
-  route: Exclude<AppRoute, { kind: 'shared' }>;
+  route: Exclude<AppRoute, { kind: 'shared' | 'sharedPlay' }>;
   setRoute: (route: AppRoute) => void;
 }) {
   const store = useStudioStore();
   const [exportFormat, setExportFormat] = useState<string | undefined>();
   const [shareOpen, setShareOpen] = useState(false);
+  const [playPreviewOpen, setPlayPreviewOpen] = useState(false);
   const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
 
   // Read-only canvas preview (?v=N without ?panel=history)
@@ -99,7 +106,7 @@ function WorkbenchApp({
     }
     const next = readCurrentRoute();
     setRoute(next);
-    if (next.kind !== 'shared') {
+    if (next.kind !== 'shared' && next.kind !== 'sharedPlay') {
       useStudioStore.getState().setCurrentPath(path);
     }
   }, [setRoute]);
@@ -399,6 +406,20 @@ function WorkbenchApp({
     );
   }
 
+  if (route.kind === 'artifactPlay') {
+    return (
+      <PlayView
+        mode="artifact"
+        artifactId={route.id}
+        version={route.version}
+        initialScreen={route.screen}
+        onBackToCanvas={() =>
+          navigate(buildArtifactUrl(route.id, route.version ? { v: route.version } : undefined))
+        }
+      />
+    );
+  }
+
   const historyOpen = route.panel === 'history';
 
   return (
@@ -413,6 +434,7 @@ function WorkbenchApp({
               : buildArtifactUrl(route.id, { panel: 'history' }),
           )
         }
+        onOpenPlayPreview={() => setPlayPreviewOpen(true)}
         onOpenShare={() => setShareOpen(true)}
         historyOpen={historyOpen}
         displayedVersionNumber={displayedVersionNumber}
@@ -505,6 +527,13 @@ function WorkbenchApp({
         <ShareModal
           artifact={store.activeArtifact}
           onClose={() => setShareOpen(false)}
+        />
+      ) : null}
+      {playPreviewOpen && store.activeArtifact ? (
+        <PlayPreviewModal
+          artifact={store.activeArtifact}
+          version={canvasVersion}
+          onClose={() => setPlayPreviewOpen(false)}
         />
       ) : null}
     </div>

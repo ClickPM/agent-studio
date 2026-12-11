@@ -7,6 +7,7 @@ import {
   MessageSquare,
   RefreshCw,
   Share2,
+  Smartphone,
 } from 'lucide-react';
 import { isUnauthorizedError } from '../api/client';
 import { useStudioStore } from '../store/studioStore';
@@ -27,6 +28,7 @@ export function WorkspaceTopBar({
   onOpenProject,
   onOpenHome,
   onToggleHistory,
+  onOpenPlayPreview,
   onOpenShare,
   historyOpen,
   displayedVersionNumber,
@@ -37,6 +39,7 @@ export function WorkspaceTopBar({
   onOpenProject: (slug: string) => void;
   onOpenHome?: () => void;
   onToggleHistory: () => void;
+  onOpenPlayPreview?: () => void;
   onOpenShare?: () => void;
   historyOpen: boolean;
   displayedVersionNumber: number;
@@ -207,6 +210,18 @@ export function WorkspaceTopBar({
             {openComments ? <span className="count-badge is-accent">{openComments}</span> : null}
           </button>
         </div>
+        {onOpenPlayPreview && (artifact.type === 'design' || artifact.type === 'page') ? (
+          <Button
+            data-testid="play-preview-button"
+            variant="secondary"
+            size="sm"
+            onClick={onOpenPlayPreview}
+            aria-label="手机预览"
+          >
+            <Smartphone size={14} aria-hidden="true" />
+            <span className="panel-label">手机预览</span>
+          </Button>
+        ) : null}
         <Button variant="secondary" size="sm" onClick={() => store.setDrawer('export', true)}>
           <Download size={14} aria-hidden="true" />
           <span className="panel-label">导出</span>

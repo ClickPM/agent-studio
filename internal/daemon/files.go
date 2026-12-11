@@ -194,6 +194,18 @@ func isReservedAppPath(p string) bool {
 	return false
 }
 
+const fallbackSPAShellHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Artifact Studio</title></head><body><main><h1>Artifact Studio</h1><p>The daemon is running. The web workbench has not been built into this binary.</p><p>Use <code>studio serve --open</code> or run <code>./scripts/verify.sh</code> to embed the production UI.</p></main></body></html>`
+
+func (s *Server) loadSPAShellHTML() []byte {
+	dist, err := webui.DistFS()
+	if err == nil {
+		if index, readErr := fs.ReadFile(dist, "index.html"); readErr == nil && len(bytes.TrimSpace(index)) > 0 {
+			return index
+		}
+	}
+	return []byte(fallbackSPAShellHTML)
+}
+
 func (s *Server) serveSPAShell(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -207,23 +219,13 @@ func (s *Server) serveSPAShell(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Robots-Tag", "noindex")
 	}
-	dist, err := webui.DistFS()
-	if err == nil {
-		if index, readErr := fs.ReadFile(dist, "index.html"); readErr == nil && len(bytes.TrimSpace(index)) > 0 {
-			w.Header().Set("Cache-Control", "no-cache")
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			if r.Method != http.MethodHead {
-				_, _ = w.Write(index)
-			}
-			return
-		}
-	}
+	index := s.loadSPAShellHTML()
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Artifact Studio</title></head><body><main><h1>Artifact Studio</h1><p>The daemon is running. The web workbench has not been built into this binary.</p><p>Use <code>studio serve --open</code> or run <code>./scripts/verify.sh</code> to embed the production UI.</p></main></body></html>`))
+	_, _ = w.Write(index)
 }
 
 func (s *Server) serveUIAsset(w http.ResponseWriter, r *http.Request) {

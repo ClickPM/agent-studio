@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Check, Copy, Link2, Trash2 } from 'lucide-react';
+import { Check, Copy, Link2, QrCode, Smartphone, Trash2 } from 'lucide-react';
 import { studioClient, type ShareRecord } from '../api/client';
 import type { ArtifactRecord } from '../editors/types';
+import { QrCodeSvg } from './QrCodeSvg';
+import {
+  copyTextToClipboard,
+  forgetViewShareUrl,
+  getCachedViewShareUrl,
+  rememberViewShareUrl,
+  toSharePlayUrl,
+} from './shareTokenCache';
 import { Badge, Button, Field, Modal, Segmented, Spinner, cx, formatCalendarDate, formatRelativeDate } from './ui';
 
 type ExpiryChoice = 'never' | '24' | '168' | '720';
@@ -42,8 +50,11 @@ export function ShareModal({
   const [label, setLabel] = useState('');
   const [createdUrl, setCreatedUrl] = useState<string | null>(null);
   const [createdKind, setCreatedKind] = useState<KindChoice>('view');
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [expandedQrKey, setExpandedQrKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const supportsPlay = artifact.type === 'design' || artifact.type === 'page';
 
   const loadShares = useCallback(async () => {
     setLoading(true);
@@ -66,15 +77,20 @@ export function ShareModal({
     event.preventDefault();
     setCreating(true);
     setError(null);
-    setCopied(false);
+    setCopiedKey(null);
+    setExpandedQrKey(null);
     try {
       const input: { expiresInHours?: number; label?: string; kind?: 'view' | 'agent' } = {};
       if (expiry !== 'never') input.expiresInHours = Number(expiry);
       if (label.trim()) input.label = label.trim();
       if (kind === 'agent') input.kind = 'agent';
       const res = await studioClient.createShare(artifact.id, input);
+      const nextKind: KindChoice = res.share.kind ?? 'view';
+      if (nextKind === 'view') {
+        rememberViewShareUrl(res.share.id, artifact.id, res.url);
+      }
       setCreatedUrl(res.url);
-      setCreatedKind(res.share.kind ?? 'view');
+      setCreatedKind(nextKind);
       setLabel('');
       setShares((current) => [res.share, ...current]);
     } catch (cause) {
@@ -89,6 +105,8 @@ export function ShareModal({
     setError(null);
     try {
       const res = await studioClient.revokeShare(artifact.id, shareId);
+      forgetViewShareUrl(shareId);
+      setExpandedQrKey((curr) => (curr === shareId ? null : curr));
       setShares((current) => current.map((item) => (item.id === shareId ? res.share : item)));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -97,20 +115,11 @@ export function ShareModal({
     }
   };
 
-  const handleCopy = async () => {
-    if (!createdUrl) return;
+  const handleCopyText = async (key: string, text: string) => {
+    if (!text) return;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(createdUrl);
-      } else {
-        const input = document.createElement('textarea');
-        input.value = createdUrl;
-        document.body.appendChild(input);
-        input.select();
-        document.execCommand('copy');
-        input.remove();
-      }
-      setCopied(true);
+      await copyTextToClipboard(text);
+      setCopiedKey(key);
     } catch {
       setError('无法自动复制，请手动选中链接复制。');
     }
@@ -176,20 +185,53 @@ export function ShareModal({
       {error ? <div className="inline-error modal-inline" role="alert">{error}</div> : null}
 
       {createdUrl ? (
-        <div className="share-created-box" role="status" data-testid="share-created-url">
-          <div className="share-created-meta">
-            <strong>{createdKind === 'agent' ? '新的 Agent 拉取链接（仅显示这一次）' : '新的查看链接（仅显示这一次）'}</strong>
-            <code>{createdUrl}</code>
-            {createdKind === 'agent' ? (
-              <span className="share-created-hint">
-                把链接交给对方的 Agent，请求它会返回文件、压缩包与导出的下载地址。
-              </span>
-            ) : null}
+        <div className="share-created-wrap" role="status" data-testid="share-created-url">
+          <div className="share-created-box">
+            <div className="share-created-meta">
+              <strong>{createdKind === 'agent' ? '新的 Agent 拉取链接（仅显示这一次）' : '新的查看链接（仅显示这一次）'}</strong>
+              <code>{createdUrl}</code>
+              {createdKind === 'agent' ? (
+                <span className="share-created-hint">
+                  把链接交给对方的 Agent，请求它会返回文件、压缩包与导出的下载地址。
+                </span>
+              ) : null}
+            </div>
+            <div className="share-created-actions">
+              <Button variant="secondary" size="sm" onClick={() => void handleCopyText('created', createdUrl)}>
+                {copiedKey === 'created' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                {copiedKey === 'created' ? '已复制' : '复制'}
+              </Button>
+              {createdKind === 'view' && supportsPlay ? (
+                <>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="share-created-copy-play"
+                    onClick={() => void handleCopyText('created-play', toSharePlayUrl(createdUrl))}
+                  >
+                    {copiedKey === 'created-play' ? <Check size={14} aria-hidden="true" /> : <Smartphone size={14} aria-hidden="true" />}
+                    {copiedKey === 'created-play' ? '已复制 /play' : '复制手机预览'}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid="share-created-qr-toggle"
+                    aria-expanded={expandedQrKey === 'created'}
+                    onClick={() => setExpandedQrKey((curr) => (curr === 'created' ? null : 'created'))}
+                  >
+                    <QrCode size={14} aria-hidden="true" />
+                    二维码
+                  </Button>
+                </>
+              ) : null}
+            </div>
           </div>
-          <Button variant="secondary" size="sm" onClick={() => void handleCopy()}>
-            {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-            {copied ? '已复制' : '复制'}
-          </Button>
+          {createdKind === 'view' && supportsPlay && expandedQrKey === 'created' ? (
+            <div className="share-row-qr" data-testid="share-created-qr">
+              <QrCodeSvg value={toSharePlayUrl(createdUrl)} size={144} label="手机预览二维码" />
+              <code>{toSharePlayUrl(createdUrl)}</code>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -206,31 +248,70 @@ export function ShareModal({
           <ul className="share-list">
             {shares.map((share) => {
               const status = shareStatus(share);
+              const cachedUrl =
+                supportsPlay && share.kind === 'view' && share.active
+                  ? getCachedViewShareUrl(share.id)
+                  : null;
+              const playUrl = cachedUrl ? toSharePlayUrl(cachedUrl) : null;
+              const qrOpen = expandedQrKey === share.id;
               return (
-                <li key={share.id} className="share-row">
-                  <div className="share-row-info">
-                    <div className="share-row-title">
-                      <strong>{share.label || '未命名链接'}</strong>
-                      <code>…{share.tokenHint}</code>
-                      <Badge tone="neutral">{share.kind === 'agent' ? 'Agent' : '查看'}</Badge>
-                      <Badge tone={status.tone}>{status.label}</Badge>
+                <li key={share.id} className="share-row-item">
+                  <div className="share-row">
+                    <div className="share-row-info">
+                      <div className="share-row-title">
+                        <strong>{share.label || '未命名链接'}</strong>
+                        <code>…{share.tokenHint}</code>
+                        <Badge tone="neutral">{share.kind === 'agent' ? 'Agent' : '查看'}</Badge>
+                        <Badge tone={status.tone}>{status.label}</Badge>
+                      </div>
+                      <div className="share-row-meta">
+                        <span>{formatRelativeDate(share.createdAt)}创建</span>
+                        <span>·</span>
+                        <span>{formatExpiry(share.expiresAt)}</span>
+                      </div>
                     </div>
-                    <div className="share-row-meta">
-                      <span>{formatRelativeDate(share.createdAt)}创建</span>
-                      <span>·</span>
-                      <span>{formatExpiry(share.expiresAt)}</span>
+                    <div className="share-row-actions">
+                      {playUrl ? (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            data-testid="share-row-copy-play"
+                            onClick={() => void handleCopyText(`play-${share.id}`, playUrl)}
+                          >
+                            {copiedKey === `play-${share.id}` ? <Check size={14} aria-hidden="true" /> : <Smartphone size={14} aria-hidden="true" />}
+                            {copiedKey === `play-${share.id}` ? '已复制' : '复制 /play'}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            data-testid="share-row-qr-toggle"
+                            aria-expanded={qrOpen}
+                            onClick={() => setExpandedQrKey((curr) => (curr === share.id ? null : share.id))}
+                          >
+                            <QrCode size={14} aria-hidden="true" />
+                            二维码
+                          </Button>
+                        </>
+                      ) : null}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="share-revoke"
+                        disabled={!share.active || revokingId === share.id}
+                        onClick={() => void handleRevoke(share.id)}
+                      >
+                        {revokingId === share.id ? <Spinner label="正在吊销" /> : <Trash2 size={14} aria-hidden="true" />}
+                        吊销
+                      </Button>
                     </div>
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="share-revoke"
-                    disabled={!share.active || revokingId === share.id}
-                    onClick={() => void handleRevoke(share.id)}
-                  >
-                    {revokingId === share.id ? <Spinner label="正在吊销" /> : <Trash2 size={14} aria-hidden="true" />}
-                    吊销
-                  </Button>
+                  {playUrl && qrOpen ? (
+                    <div className="share-row-qr" data-testid="share-row-qr">
+                      <QrCodeSvg value={playUrl} size={136} label="手机预览二维码" />
+                      <code>{playUrl}</code>
+                    </div>
+                  ) : null}
                 </li>
               );
             })}

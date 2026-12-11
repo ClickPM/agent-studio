@@ -3,6 +3,8 @@ export type AppRoute =
   | { kind: 'home' }
   | { kind: 'project'; slug: string }
   | { kind: 'shared'; token: string }
+  | { kind: 'sharedPlay'; token: string; screen: string | null }
+  | { kind: 'artifactPlay'; id: string; screen: string | null; version: number | null }
   | {
       kind: 'artifact';
       id: string;
@@ -18,6 +20,11 @@ export interface ArtifactRouteQuery {
   v?: number | null;
   from?: number | null;
   to?: number | null;
+}
+
+export interface PlayRouteQuery {
+  screen?: string | null;
+  v?: number | null;
 }
 
 export function sanitizeNextPath(raw: string | null | undefined): string {
@@ -54,11 +61,38 @@ export function parseRoute(pathname: string, search = ''): AppRoute {
     }
   }
 
+  const sharedPlayMatch = pathname.match(/^\/s\/([^/]+)\/play\/?$/);
+  if (sharedPlayMatch) {
+    try {
+      const token = decodeURIComponent(sharedPlayMatch[1]);
+      if (token) {
+        const screen = params.get('screen')?.trim() || null;
+        return { kind: 'sharedPlay', token, screen };
+      }
+    } catch {
+      return { kind: 'home' };
+    }
+  }
+
   const sharedMatch = pathname.match(/^\/s\/([^/]+)\/?$/);
   if (sharedMatch) {
     try {
       const token = decodeURIComponent(sharedMatch[1]);
       if (token) return { kind: 'shared', token };
+    } catch {
+      return { kind: 'home' };
+    }
+  }
+
+  const artifactPlayMatch = pathname.match(/^\/a\/([^/]+)\/play\/?$/);
+  if (artifactPlayMatch) {
+    try {
+      const id = decodeURIComponent(artifactPlayMatch[1]);
+      if (id) {
+        const screen = params.get('screen')?.trim() || null;
+        const version = parsePositiveInt(params.get('v'));
+        return { kind: 'artifactPlay', id, screen, version };
+      }
     } catch {
       return { kind: 'home' };
     }
@@ -118,6 +152,31 @@ export function parseRoute(pathname: string, search = ''): AppRoute {
 
 export function buildProjectUrl(slug: string): string {
   return `/p/${encodeURIComponent(slug)}`;
+}
+
+export function buildSharedUrl(token: string): string {
+  return `/s/${encodeURIComponent(token)}`;
+}
+
+export function buildSharedPlayUrl(token: string, query?: { screen?: string | null }): string {
+  const base = `/s/${encodeURIComponent(token)}/play`;
+  const params = new URLSearchParams();
+  const screen = query?.screen?.trim();
+  if (screen) params.set('screen', screen);
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+export function buildArtifactPlayUrl(id: string, query?: PlayRouteQuery): string {
+  const base = `/a/${encodeURIComponent(id)}/play`;
+  const params = new URLSearchParams();
+  const screen = query?.screen?.trim();
+  if (screen) params.set('screen', screen);
+  if (typeof query?.v === 'number' && Number.isInteger(query.v) && query.v >= 1) {
+    params.set('v', String(query.v));
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
 }
 
 export function buildArtifactUrl(id: string, query?: ArtifactRouteQuery): string {

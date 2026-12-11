@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -21,7 +22,10 @@ import (
 	"github.com/artifact-studio/studio/internal/versioning"
 )
 
-var headOpenTagPattern = regexp.MustCompile(`(?i)<head(?:\s[^>]*)?>`)
+var (
+	headOpenTagPattern  = regexp.MustCompile(`(?i)<head(?:\s[^>]*)?>`)
+	headCloseTagPattern = regexp.MustCompile(`(?i)</head>`)
+)
 
 func (s *Server) contentRoutes() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -148,12 +152,23 @@ func (s *Server) serveSignedContent(w http.ResponseWriter, r *http.Request) {
 	publicOrigin := s.PublicOrigin()
 	contentType := detectServedContentType(relPath, data)
 	servedBytes := data
-	etag := `"` + meta.SHA256 + `"`
+	etagSuffix := ""
+	isHTML := strings.HasPrefix(strings.ToLower(contentType), "text/html")
 
-	if r.URL.Query().Get("studio_bridge") == "1" && strings.HasPrefix(strings.ToLower(contentType), "text/html") {
-		servedBytes = injectStudioBridge(data, publicOrigin)
-		etag = `"` + meta.SHA256 + `-bridge"`
+	if r.URL.Query().Get("studio_bridge") == "1" && isHTML {
+		servedBytes = injectStudioBridge(servedBytes, publicOrigin)
+		etagSuffix += "-bridge"
 	}
+	if r.URL.Query().Get("play") == "1" && isHTML {
+		hideChrome := parsePlayHideChrome(r.URL.Query().Get("hideChrome"))
+		servedBytes = injectPlayRuntime(servedBytes, publicOrigin, relPath, hideChrome)
+		if hideChrome {
+			etagSuffix += "-play-hc1"
+		} else {
+			etagSuffix += "-play-hc0"
+		}
+	}
+	etag := `"` + meta.SHA256 + etagSuffix + `"`
 
 	w.Header().Set("Content-Security-Policy",
 		fmt.Sprintf("sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads; frame-ancestors %s", publicOrigin))
@@ -229,6 +244,123 @@ func injectStudioBridge(doc []byte, parentOrigin string) []byte {
 	out = append(out, doc...)
 	return out
 }
+
+func parsePlayHideChrome(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	return trimmed != "0" && !strings.EqualFold(trimmed, "false")
+}
+
+func safeInlineJSON(value string) string {
+	b, _ := json.Marshal(value)
+	return strings.ReplaceAll(string(b), "</", `<\/`)
+}
+
+// injectPlayRuntime appends lightweight Play Mode CSS and postMessage bridge
+// script at the end of <head> without mutating stored artifact bytes.
+func injectPlayRuntime(doc []byte, parentOrigin, relPath string, hideChrome bool) []byte {
+	var css strings.Builder
+	css.WriteString(`html,body{margin:0!important;padding:0!important;width:100%!important;max-width:none!important;min-height:100%!important;min-height:100dvh!important;overflow-x:hidden;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}`)
+	css.WriteString(`body.top{display:block!important;margin:0!important;padding:0!important}`)
+	css.WriteString(`#xnav,.xnav,[data-preview-nav]{display:none!important}`)
+	css.WriteString(`#xstage,body.top #xstage,body #xstage{margin:0!important;padding:0!important;border:0!important;border-radius:0!important;box-shadow:none!important;width:100%!important;max-width:none!important;height:auto!important;min-height:100dvh!important;max-height:none!important;overflow:visible!important;transform:none!important}`)
+	if hideChrome {
+		css.WriteString(`.ios-bar,.ios-status-bar,.hi,.home-indicator,.ios-home-indicator,[data-play-chrome]{display:none!important}`)
+	}
+
+	script := fmt.Sprintf(studioPlayBridgeScriptTemplate, safeInlineJSON(parentOrigin), safeInlineJSON(relPath))
+	snippet := []byte(`<style data-studio-play>` + css.String() + `</style><script data-studio-play>` + script + `</script>`)
+
+	out := make([]byte, 0, len(doc)+len(snippet))
+	if loc := headCloseTagPattern.FindIndex(doc); loc != nil {
+		out = append(out, doc[:loc[0]]...)
+		out = append(out, snippet...)
+		out = append(out, doc[loc[0]:]...)
+		return out
+	}
+	if loc := headOpenTagPattern.FindIndex(doc); loc != nil {
+		out = append(out, doc[:loc[1]]...)
+		out = append(out, snippet...)
+		out = append(out, doc[loc[1]:]...)
+		return out
+	}
+	out = append(out, snippet...)
+	out = append(out, doc...)
+	return out
+}
+
+const studioPlayBridgeScriptTemplate = `(()=>{
+'use strict';
+const parentOrigin=%s;
+const currentPath=%s;
+if(!parentOrigin)return;
+const post=(msg)=>{if(window.parent&&window.parent!==window){window.parent.postMessage(msg,parentOrigin);}};
+const screenIdFromPath=(p)=>{
+  const t=p.replace(/^(?:screens|project)\//,'');
+  const b=t.split('/').pop()||'';
+  return b.replace(/\.dc\.html$/i,'').replace(/\.html?$/i,'');
+};
+const triggerReplay=()=>{
+  const ev=new CustomEvent('as-replay',{bubbles:true,cancelable:true});
+  window.dispatchEvent(ev);
+  document.dispatchEvent(ev);
+  const fns=[window.__asReplay,window.replay,window.replayAnim,window.replayAnimation,window.restartAnimation];
+  for(let i=0;i<fns.length;i+=1){
+    if(typeof fns[i]==='function'){fns[i]();return;}
+  }
+  const btn=document.querySelector('[data-as-replay]');
+  if(btn&&typeof btn.click==='function'){btn.click();return;}
+  if(!ev.defaultPrevented&&typeof document.getAnimations==='function'){
+    const anims=document.getAnimations();
+    for(let i=0;i<anims.length;i+=1){
+      try{anims[i].cancel();anims[i].play();}catch(_){}
+    }
+  }
+};
+window.addEventListener('message',(event)=>{
+  if(event.source!==window.parent||event.origin!==parentOrigin)return;
+  const data=event.data;
+  if(!data||typeof data!=='object')return;
+  if(data.type==='as-replay'){triggerReplay();}
+});
+document.addEventListener('click',(event)=>{
+  if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+  const el=event.target instanceof Element?event.target:null;
+  if(!el)return;
+  const link=el.closest('a[href]');
+  if(link){
+    if(link.hasAttribute('download'))return;
+    const targetAttr=(link.getAttribute('target')||'').toLowerCase();
+    if(targetAttr&&targetAttr!=='_self')return;
+    const rawHref=(link.getAttribute('href')||'').trim();
+    if(!rawHref||rawHref.startsWith('#')||/^(?:mailto:|tel:|javascript:)/i.test(rawHref))return;
+    try{
+      const base='https://studio.invalid/'+(currentPath||'index.html');
+      const resolved=new URL(rawHref,base);
+      if(resolved.origin!=='https://studio.invalid')return;
+      const rel=decodeURIComponent(resolved.pathname).replace(/^\/+/,'');
+      if(/\.html?$/i.test(rel)){
+        event.preventDefault();
+        post({type:'as-navigate',href:rawHref,path:rel,screen:screenIdFromPath(rel)});
+      }
+    }catch(_){}
+    return;
+  }
+  const gotoEl=el.closest('[data-goto]');
+  if(gotoEl){
+    const target=(gotoEl.getAttribute('data-goto')||'').trim();
+    if(!target)return;
+    const localBoards=document.querySelectorAll('[data-artboard]');
+    for(let i=0;i<localBoards.length;i+=1){
+      if(localBoards[i].getAttribute('data-artboard')===target)return;
+    }
+    event.preventDefault();
+    post({type:'as-navigate',target,screen:target});
+  }
+});
+})();`
 
 // internalContentURL signs a 15-minute capability URL targeting the internal
 // 127.0.0.1:0 render listener (never r.Host) for server-side Chromium rendering.

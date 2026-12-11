@@ -722,6 +722,8 @@ func (s *Server) appRoutes() chi.Router {
 	r.Head("/api/share/{token}/file", s.getSharedFile)
 	r.Get("/api/share/{token}/data", s.getSharedData)
 	r.Head("/api/share/{token}/data", s.getSharedData)
+	r.Get("/api/share/{token}/play-manifest", s.getSharedPlayManifest)
+	r.Head("/api/share/{token}/play-manifest", s.getSharedPlayManifest)
 
 	// Public agent pull share API (no auth; GET/HEAD only).
 	r.Get("/api/share/{token}/pull", s.getSharePullManifest)
@@ -776,6 +778,8 @@ func (s *Server) appRoutes() chi.Router {
 		r.Get("/api/artifacts/{id}/diff", s.diffArtifact)
 		r.Post("/api/artifacts/{id}/open", s.openArtifact)
 		r.Get("/api/artifacts/{id}/content-url", s.getContentURL)
+		r.Get("/api/artifacts/{id}/play-manifest", s.getPlayManifest)
+		r.Head("/api/artifacts/{id}/play-manifest", s.getPlayManifest)
 		r.Get("/api/artifacts/{id}/files", s.listFiles)
 		r.Get("/api/artifacts/{id}/file", s.getFile)
 		r.Put("/api/artifacts/{id}/file", s.putFile)
@@ -828,6 +832,14 @@ func (s *Server) appRoutes() chi.Router {
 	r.HandleFunc("/c/*", notFoundHandler)
 	r.HandleFunc("/__studio", notFoundHandler)
 	r.HandleFunc("/__studio/*", notFoundHandler)
+
+	// Public share Play Mode shell & dynamic PWA manifest (ShareKindView validated).
+	r.Get("/s/{token}/manifest.webmanifest", s.getSharedWebManifest)
+	r.Head("/s/{token}/manifest.webmanifest", s.getSharedWebManifest)
+	r.Get("/s/{token}/play", s.serveSharedPlayShell)
+	r.Head("/s/{token}/play", s.serveSharedPlayShell)
+	r.Get("/s/{token}/play/", s.serveSharedPlayShell)
+	r.Head("/s/{token}/play/", s.serveSharedPlayShell)
 
 	// Unauthenticated SPA shell routes and static assets (§11).
 	for _, spaRoute := range []string{"/", "/login", "/login/", "/p/*", "/a/*", "/s/*"} {

@@ -123,6 +123,24 @@ export interface SharedArtifactResult {
   contentUrl?: string;
 }
 
+export interface PlayScreen {
+  id: string;
+  title: string;
+  path: string;
+  contentUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface PlayManifestResult {
+  artifactId: string;
+  title: string;
+  type: string;
+  version: number;
+  defaultScreen: string;
+  screens: PlayScreen[];
+}
+
 export interface EventActor {
   actor: string;
   tokenName: string;
@@ -282,6 +300,7 @@ export interface StudioClient {
   createArtifact: (input: { project?: string; type: string; title: string; designSystemId?: string }) => Promise<PublishResult>;
   getArtifact: (id: string) => Promise<ArtifactDetail>;
   getContentUrl: (id: string, version?: number) => Promise<ContentUrlResult>;
+  getPlayManifest: (id: string, version?: number) => Promise<PlayManifestResult>;
   updateArtifact: (id: string, input: { title?: string; project?: string; designSystemId?: string }) => Promise<{ artifact: ArtifactRecord; version?: number }>;
   deleteArtifact: (id: string) => Promise<{ deleted: true; artifact?: ArtifactRecord }>;
   restoreArtifact: (id: string) => Promise<{ artifact: ArtifactRecord }>;
@@ -359,6 +378,7 @@ export function createStudioClient(base = API_BASE): StudioClient {
     createArtifact: (input) => post('/api/artifacts', input),
     getArtifact: (id) => request(base, artifactPath(id)),
     getContentUrl: (id, version) => request(base, artifactPath(id, `/content-url${query({ version })}`)),
+    getPlayManifest: (id, version) => request(base, artifactPath(id, `/play-manifest${query({ v: version })}`)),
     updateArtifact: (id, input) => request(base, artifactPath(id), { method: 'PATCH', body: JSON.stringify(input) }),
     deleteArtifact: (id) => request(base, artifactPath(id), { method: 'DELETE' }),
     restoreArtifact: (id) => post(artifactPath(id, '/restore'), {}),
@@ -480,6 +500,13 @@ function contentBaseFromContentUrl(contentUrl: string): string {
 
 export function fetchSharedArtifact(token: string, base = API_BASE): Promise<SharedArtifactResult> {
   return request<SharedArtifactResult>(base, sharePath(token), {
+    credentials: 'omit',
+    skipUnauthorizedHandler: true,
+  });
+}
+
+export function fetchSharedPlayManifest(token: string, base = API_BASE): Promise<PlayManifestResult> {
+  return request<PlayManifestResult>(base, sharePath(token, '/play-manifest'), {
     credentials: 'omit',
     skipUnauthorizedHandler: true,
   });

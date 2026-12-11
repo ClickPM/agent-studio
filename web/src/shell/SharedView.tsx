@@ -1,4 +1,4 @@
-import { Unlink } from 'lucide-react';
+import { Smartphone, Unlink } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createSharedEditorAPI,
@@ -16,6 +16,7 @@ import { DocsEditor } from '../editors/docs/DocsEditor';
 import { WhiteboardEditor } from '../editors/whiteboard/WhiteboardEditor';
 import type { ThemeMode } from '../store/studioStore';
 import { applyDocumentTheme, readPreference, writePreference } from '../preferences';
+import { buildSharedPlayUrl } from '../router';
 import { BrandMark, PRODUCT_NAME, typeLabel } from './brand';
 import { Segmented, Spinner, formatRelativeDate } from './ui';
 
@@ -263,6 +264,16 @@ export function SharedView({ token }: { token: string }) {
           <span className="shared-updated">更新于 {formatRelativeDate(data.artifact.updatedAt)}</span>
         </div>
         <div className="workspace-topbar-actions shared-topbar-meta">
+          {data.artifact.type === 'design' || data.artifact.type === 'page' ? (
+            <a
+              href={buildSharedPlayUrl(token)}
+              data-testid="shared-play-link"
+              className="ui-button ui-button-secondary ui-button-sm shared-play-link"
+            >
+              <Smartphone size={14} aria-hidden="true" />
+              <span>手机全屏</span>
+            </a>
+          ) : null}
           <Segmented
             testId="shared-theme-toggle"
             label="主题"

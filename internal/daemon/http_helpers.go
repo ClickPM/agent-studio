@@ -116,22 +116,29 @@ func requestLogger(next http.Handler) http.Handler {
 	})
 }
 
-// sharePathPrefix starts the public share routes, whose next segment is the bearer token.
-const sharePathPrefix = "/api/share/"
+// sharePathPrefix and publicShareURLPrefix start routes whose next path
+// segment is a bearer share token that must never appear in logs.
+const (
+	sharePathPrefix      = "/api/share/"
+	publicShareURLPrefix = "/s/"
+)
 
 // loggableRequestURI is the request URI with any share token replaced, so that
 // anyone who can read the daemon log cannot open the shared artifact.
 func loggableRequestURI(r *http.Request) string {
 	uri := r.URL.RequestURI()
-	if !strings.HasPrefix(uri, sharePathPrefix) {
-		return uri
+	for _, prefix := range []string{sharePathPrefix, publicShareURLPrefix} {
+		if !strings.HasPrefix(uri, prefix) {
+			continue
+		}
+		rest := uri[len(prefix):]
+		end := strings.IndexAny(rest, "/?")
+		if end < 0 {
+			end = len(rest)
+		}
+		return prefix + "[redacted]" + rest[end:]
 	}
-	rest := uri[len(sharePathPrefix):]
-	end := strings.IndexAny(rest, "/?")
-	if end < 0 {
-		end = len(rest)
-	}
-	return sharePathPrefix + "[redacted]" + rest[end:]
+	return uri
 }
 
 func (s *Server) recordActivity(ctx context.Context, input store.ActivityInput) {
